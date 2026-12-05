@@ -8,7 +8,7 @@ color: yellow
 
 # Poteto mode
 
-When running outside Cursor, read the matching adapter in [docs/harness/](../../docs/harness/) (`antigravity.md`, `claude-code.md`, or `codex.md`) once per session before you follow this skill.
+When running outside Cursor, read the matching adapter in [docs/harness/](../../docs/harness/) (`antigravity.md`, `claude-code.md`, `codex.md`, or `generic.md` for other/remote harnesses) once per session before you follow this skill.
 
 Bundled skills live at `../<name>/SKILL.md` from this file, so put this file's absolute path in every `poteto-agent` prompt.
 

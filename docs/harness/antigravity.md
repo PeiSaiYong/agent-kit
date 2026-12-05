@@ -2,6 +2,12 @@
 
 pstack skills use Cursor names. In Antigravity, read this file once per session, then map each Cursor name in a skill with the tables below. `<pstack>` means the folder that holds `skills/` and `docs/` (`~/.gemini/config/plugins/pstack`). If a Cursor field has no row, drop it and say so. Never pass a field or value the tool schema rejects.
 
+## Model-Agnostic Default
+
+- Ignore hardcoded Cursor model slugs (`claude-*`, `grok-*`, `gpt-*`, `gemini-*`) inside upstream pstack skills.
+- Default every role and subagent to `"inherit"` (omit `Model` on `invoke_subagent`) so subagents run on whatever model this session is already using, unless `~/.gemini/config/plugins/pstack/rules/pstack-models.md` or the user explicitly specifies otherwise.
+- For `arena` cross-judging or `interrogate` review panels when all entries are `inherit`, run independent fresh subagents on the active session model rather than failing because a second vendor slug is unavailable.
+
 ## Tools
 
 | Cursor | Antigravity |

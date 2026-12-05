@@ -11,13 +11,15 @@ DO_CODEX=0
 DO_CURSOR=0
 EXPLICIT_TARGET=0
 NO_PULL=0
+RESET_MODELS=0
+NO_HYGIENE=0
 
 usage() {
   cat <<'EOF'
 Usage: install.sh [options]
 
-Install or update pstack from PeiSaiYong/agent-kit globally for AI coding tools
-on laptops, remote servers, and cloud containers.
+Install or update model-agnostic pstack from PeiSaiYong/agent-kit globally for
+AI coding tools on laptops, remote servers, and cloud containers.
 
 Options:
   --all           Install for all 4 tools (Antigravity, Claude Code, Codex, Cursor)
@@ -25,6 +27,8 @@ Options:
   --claude        Install for Claude Code
   --codex         Install for OpenAI Codex
   --cursor        Install for Cursor
+  --reset-models  Overwrite existing pstack-models rules with model-agnostic defaults
+  --no-hygiene    Skip automatic compaction/retry hygiene checks on local configs
   --no-pull       Skip git pull when $AGENT_KIT_DIR already exists
   --dir <path>    Override local checkout directory (default: ~/.agent-kit)
   -h, --help      Show this help
@@ -44,6 +48,8 @@ while [ $# -gt 0 ]; do
     --claude) DO_CLAUDE=1; EXPLICIT_TARGET=1 ;;
     --codex) DO_CODEX=1; EXPLICIT_TARGET=1 ;;
     --cursor) DO_CURSOR=1; EXPLICIT_TARGET=1 ;;
+    --reset-models) RESET_MODELS=1 ;;
+    --no-hygiene) NO_HYGIENE=1 ;;
     --no-pull) NO_PULL=1 ;;
     --dir)
       shift
@@ -97,6 +103,198 @@ link_dir_entries() {
   done
 }
 
+write_model_rule() {
+  dest="$1"
+  mode="$2"
+  if [ -f "$dest" ] && [ "$RESET_MODELS" -eq 0 ]; then
+    echo "  [keep] $dest already exists (use --reset-models to reset to inherit-parent)"
+    return 0
+  fi
+  mkdir -p "$(dirname "$dest")"
+  case "$mode" in
+    antigravity)
+      cat >"$dest" <<'EOF'
+---
+trigger: always_on
+description: Model-agnostic pstack defaults (every role inherits the active session model)
+---
+# pstack model configuration (model-agnostic default from agent-kit).
+# Every role inherits the parent session's selected model unless you explicitly override it.
+# Re-run /setup-pstack at any time to customize individual roles.
+# defaults: 3
+# budget: large (xhigh)
+feature, refactoring: inherit
+bug-fix: inherit
+perf-issue: inherit
+hillclimb: inherit
+judgment and prose: inherit
+arena runners: inherit, inherit
+arena cross-judge pool: inherit
+swarm workers: inherit
+interrogate reviewers: inherit, inherit
+EOF
+      ;;
+    cursor)
+      cat >"$dest" <<'EOF'
+---
+description: Model-agnostic pstack defaults (every role inherits the active session model)
+alwaysApply: true
+---
+# pstack model configuration (model-agnostic default from agent-kit).
+# Every role inherits the parent session's selected model unless you explicitly override it.
+# Re-run /setup-pstack at any time to customize individual roles.
+# defaults: 3
+# budget: large (xhigh)
+feature, refactoring: inherit-parent
+bug-fix: inherit-parent
+perf-issue: inherit-parent
+hillclimb: inherit-parent
+judgment and prose: inherit-parent
+arena runners: inherit-parent, inherit-parent
+arena cross-judge pool: inherit-parent
+swarm workers: inherit-parent
+interrogate reviewers: inherit-parent, inherit-parent
+EOF
+      ;;
+    claude|codex)
+      cat >"$dest" <<'EOF'
+# pstack model configuration (model-agnostic default from agent-kit).
+# Every role inherits the parent session's selected model unless you explicitly override it.
+# Re-run /setup-pstack at any time to customize individual roles.
+# defaults: 3
+# budget: large (xhigh)
+feature, refactoring: inherit-parent
+bug-fix: inherit-parent
+perf-issue: inherit-parent
+hillclimb: inherit-parent
+judgment and prose: inherit-parent
+arena runners: inherit-parent, inherit-parent
+arena cross-judge pool: inherit-parent
+swarm workers: inherit-parent
+interrogate reviewers: inherit-parent, inherit-parent
+EOF
+      ;;
+  esac
+  echo "  [ok] Wrote model-agnostic rule: $dest"
+}
+
+ensure_codex_agents_ref() {
+  agents_md="$HOME/.codex/AGENTS.md"
+  mkdir -p "$HOME/.codex"
+  if [ -f "$agents_md" ] && grep -q "pstack-models.md" "$agents_md"; then
+    return 0
+  fi
+  cat >>"$agents_md" <<'EOF'
+
+<!-- agent-kit:pstack-models:start -->
+For pstack skills, read `~/.codex/pstack-models.md` for role model defaults (model-agnostic: inherit the active Codex session model unless overridden).
+<!-- agent-kit:pstack-models:end -->
+EOF
+  echo "  [ok] Added pstack-models.md pointer to $agents_md"
+}
+
+apply_hygiene() {
+  if [ "$NO_HYGIENE" -eq 1 ]; then
+    return 0
+  fi
+  if ! have python3; then
+    echo "  [skip] python3 not found; skipping automatic config hygiene"
+    return 0
+  fi
+  echo "==> Applying zero-quality-loss context hygiene..."
+  DO_CLAUDE="$DO_CLAUDE" DO_CODEX="$DO_CODEX" python3 - <<'PY'
+import datetime, json, os, re, shutil
+
+home = os.path.expanduser("~")
+ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+
+def backup(path):
+    bak = f"{path}.bak-agent-kit-{ts}"
+    shutil.copy2(path, bak)
+    return bak
+
+# 1. Claude Code: ensure autoCompactEnabled is true (never touches model/effort)
+if os.environ.get("DO_CLAUDE") == "1":
+    cc_settings = os.path.join(home, ".claude", "settings.json")
+    if os.path.isfile(cc_settings):
+        try:
+            with open(cc_settings, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if data.get("autoCompactEnabled") is not True:
+                bak = backup(cc_settings)
+                data["autoCompactEnabled"] = True
+                with open(cc_settings, "w", encoding="utf-8") as f:
+                    json.dump(data, f, indent=2)
+                    f.write("\n")
+                print(f"  [ok] Enabled autoCompactEnabled=true in {cc_settings} (backup: {bak})")
+            else:
+                print(f"  [ok] Claude Code autoCompactEnabled already true")
+        except Exception as e:
+            print(f"  [warn] Could not update {cc_settings}: {e}")
+
+    cc_md = os.path.join(home, ".claude", "CLAUDE.md")
+    if os.path.isfile(cc_md):
+        text = open(cc_md, "r", encoding="utf-8").read()
+        if "Failure & Retry Limit" not in text and "agent-kit:hygiene:start" not in text:
+            with open(cc_md, "a", encoding="utf-8") as f:
+                f.write(
+                    "\n<!-- agent-kit:hygiene:start -->\n"
+                    "# Failure & Retry Limit\n\n"
+                    "If the same command or tool fails 3 times, stop immediately instead of retrying a 4th time, report the error, and ask the user how to proceed.\n"
+                    "<!-- agent-kit:hygiene:end -->\n"
+                )
+            print(f"  [ok] Added 3-strike retry rule to {cc_md}")
+
+# 2. Codex: ensure compaction limit <= 200000 and drop oversized model_context_window (>272000)
+if os.environ.get("DO_CODEX") == "1":
+    codex_cfg = os.path.join(home, ".codex", "config.toml")
+    if os.path.isfile(codex_cfg):
+        orig = open(codex_cfg, "r", encoding="utf-8").read()
+        updated = orig
+        changed = []
+
+        # Remove oversized model_context_window overrides (>272000) that push calls into the 2x tier
+        def drop_oversized_window(m):
+            val = int(m.group(1))
+            if val > 272000:
+                changed.append(f"removed model_context_window={val}")
+                return ""
+            return m.group(0)
+
+        updated = re.sub(
+            r"(?m)^\s*model_context_window\s*=\s*(\d+)\s*(?:#.*)?\r?\n?",
+            drop_oversized_window,
+            updated,
+        )
+
+        # Ensure model_auto_compact_token_limit is set (default 200000) at top-level before any [table]
+        if not re.search(r"(?m)^\s*model_auto_compact_token_limit\s*=", updated):
+            updated = "model_auto_compact_token_limit = 200000\n" + updated
+            changed.append("added model_auto_compact_token_limit=200000")
+
+        if updated != orig:
+            bak = backup(codex_cfg)
+            with open(codex_cfg, "w", encoding="utf-8") as f:
+                f.write(updated)
+            print(f"  [ok] Updated {codex_cfg} ({', '.join(changed)}; backup: {bak})")
+        else:
+            print(f"  [ok] Codex compaction config already clean")
+
+    codex_md = os.path.join(home, ".codex", "AGENTS.md")
+    if os.path.isfile(codex_md):
+        text = open(codex_md, "r", encoding="utf-8").read()
+        if "Failure & Retry Limit" not in text and "agent-kit:hygiene:start" not in text:
+            with open(codex_md, "a", encoding="utf-8") as f:
+                f.write(
+                    "\n<!-- agent-kit:hygiene:start -->\n"
+                    "# Failure & Retry Limit\n\n"
+                    "If the same command or tool fails 3 times, stop immediately instead of retrying a 4th time, report the error, and ask the user how to proceed.\n"
+                    "<!-- agent-kit:hygiene:end -->\n"
+                )
+            print(f"  [ok] Added 3-strike retry rule to {codex_md}")
+PY
+}
+
 install_antigravity() {
   echo "==> Installing for Antigravity..."
   if have agy; then
@@ -105,11 +303,12 @@ install_antigravity() {
     dst="$HOME/.gemini/config/plugins/pstack"
     rm -rf "$dst"
     mkdir -p "$dst"
-    for item in plugin.json LICENSE README.md agents assets docs skills; do
+    for item in plugin.json LICENSE README.md agents assets docs rules skills; do
       [ -e "$KIT_DIR/$item" ] && cp -R "$KIT_DIR/$item" "$dst/$item"
     done
     echo "  [ok] Installed to $dst (without agy CLI)"
   fi
+  write_model_rule "$HOME/.gemini/config/plugins/pstack/rules/pstack-models.md" antigravity
 }
 
 install_claude() {
@@ -130,6 +329,7 @@ install_claude() {
     link_dir_entries "$KIT_DIR/harness/claude-code/agents" "$HOME/.claude/agents"
     echo "  [ok] Linked skills and agents into $HOME/.claude/{skills,agents}"
   fi
+  write_model_rule "$HOME/.claude/rules/pstack-models.md" claude
 }
 
 install_codex() {
@@ -140,13 +340,17 @@ install_codex() {
     else
       codex plugin marketplace add "https://github.com/$REPO_SLUG" || true
     fi
-    if codex plugin add pstack@agent-kit; then
-      return 0
+    if ! codex plugin add pstack@agent-kit; then
+      echo "  [fallback] codex plugin add unavailable; linking into $HOME/.codex/skills..."
+      link_dir_entries "$KIT_DIR/skills" "$HOME/.codex/skills"
+      echo "  [ok] Linked 60 skills into $HOME/.codex/skills"
     fi
-    echo "  [fallback] codex plugin add unavailable; linking into $HOME/.codex/skills..."
+  else
+    link_dir_entries "$KIT_DIR/skills" "$HOME/.codex/skills"
+    echo "  [ok] Linked 60 skills into $HOME/.codex/skills"
   fi
-  link_dir_entries "$KIT_DIR/skills" "$HOME/.codex/skills"
-  echo "  [ok] Linked 60 skills into $HOME/.codex/skills"
+  write_model_rule "$HOME/.codex/pstack-models.md" codex
+  ensure_codex_agents_ref
 }
 
 install_cursor() {
@@ -154,6 +358,7 @@ install_cursor() {
   link_dir_entries "$KIT_DIR/skills" "$HOME/.cursor/skills"
   link_dir_entries "$KIT_DIR/agents-cursor" "$HOME/.cursor/agents"
   echo "  [ok] Linked skills into $HOME/.cursor/skills and agents into $HOME/.cursor/agents"
+  write_model_rule "$HOME/.cursor/rules/pstack-models.mdc" cursor
   echo "  [tip] Inside Cursor IDE you can also run: /add-plugin $REPO_SLUG"
 }
 
@@ -176,6 +381,7 @@ fi
 [ "$DO_CLAUDE" -eq 1 ] && install_claude
 [ "$DO_CODEX" -eq 1 ] && install_codex
 [ "$DO_CURSOR" -eq 1 ] && install_cursor
+apply_hygiene
 
 echo ""
-echo "Done! pstack is ready. Start with /poteto-mode or /poteto-help."
+echo "Done! Model-agnostic pstack is ready. Start with /poteto-mode or /poteto-help."

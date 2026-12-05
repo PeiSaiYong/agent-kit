@@ -2,6 +2,12 @@
 
 pstack skills use Cursor names. In Codex, read this file once per session, then map each Cursor name in a skill with the tables below. `<pstack>` means the folder that holds `skills/` and `docs/` (`~/.agent-kit` or the installed Codex plugin root). If a Cursor field has no row, drop it and say so. Never pass a field or value a tool rejects.
 
+## Model-Agnostic Default
+
+- Ignore hardcoded Cursor model slugs (`claude-*`, `grok-*`, `gpt-*`, `gemini-*`) inside upstream pstack skills.
+- Default every role and worker to `inherit-parent` (omit any model override) so workers run on whatever model the active Codex session is already using, unless `~/.codex/pstack-models.md` or the user explicitly specifies otherwise.
+- For `arena` cross-judging or `interrogate` review panels when all entries are `inherit-parent`, run independent fresh workers on the active session model rather than failing because a second vendor slug is unavailable.
+
 ## Tools
 
 | Cursor | OpenAI Codex |

@@ -8,7 +8,7 @@ disable-model-invocation: true
 ---
 # How to make a bot UI
 
-When running outside Cursor, read the matching adapter in [docs/harness/](../../docs/harness/) (`antigravity.md`, `claude-code.md`, or `codex.md`) once per session before you follow this skill.
+When running outside Cursor, read the matching adapter in [docs/harness/](../../docs/harness/) (`antigravity.md`, `claude-code.md`, `codex.md`, or `generic.md` for other/remote harnesses) once per session before you follow this skill.
 
 Build a page the user clicks. A server on this computer POSTs JSON to a webhook routine. The bot wakes with that JSON. Keep the sender key on the server. Do not put the sender key in the browser, in chat, or in this skill.
 

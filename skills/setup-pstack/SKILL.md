@@ -5,7 +5,7 @@ description: Configure which models pstack uses per role and at what reasoning b
 
 # Setup pstack
 
-When running outside Cursor, read the matching adapter in [docs/harness/](../../docs/harness/) (`antigravity.md`, `claude-code.md`, or `codex.md`) once per session before you follow this skill.
+When running outside Cursor, read the matching adapter in [docs/harness/](../../docs/harness/) (`antigravity.md`, `claude-code.md`, `codex.md`, or `generic.md` for other/remote harnesses) once per session before you follow this skill.
 
 Write `~/.cursor/rules/pstack-models.mdc`, an always-applied rule that sets pstack's model per role.
 

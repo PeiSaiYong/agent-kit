@@ -1,6 +1,15 @@
 # agent-kit
 
-Universal, cloud-ready distribution of **[pstack](https://github.com/cursor/plugins/tree/main/pstack)** (by Lauren Tan, MIT License) packaged for **Antigravity**, **Claude Code**, **OpenAI Codex**, and **Cursor** — across laptops, remote servers, and headless cloud containers.
+Universal, **model-agnostic**, cloud-ready distribution of **[pstack](https://github.com/cursor/plugins/tree/main/pstack)** (by Lauren Tan, MIT License) packaged for **Antigravity**, **Claude Code**, **OpenAI Codex**, **Cursor**, and any **remote/headless agent** - across laptops, remote servers, and cloud containers.
+
+## Model-Agnostic by Default
+
+Upstream `pstack` skills embed Cursor model slugs (`claude-opus-5-5-xhigh-fast`, `claude-fable-5-2-high`, `gemini-4-neon-xhigh`).
+`agent-kit` neutralizes that automatically:
+
+- **Every role inherits your active session model (`inherit-parent` / `inherit`)** across Antigravity, Claude Code, Codex, Cursor, and remote agents.
+- **No `/setup-pstack` required** on new machines or containers - `install.sh` writes the model-agnostic role file for each detected tool (preserving any custom file you already created unless you pass `--reset-models`).
+- **Zero-quality-loss context hygiene** - `install.sh` also ensures Claude Code has `autoCompactEnabled: true`, Codex has `model_auto_compact_token_limit = 200000` without oversized `model_context_window` overrides, and adds a 3-strike retry stop rule (leaving your chosen models, reasoning effort, and service tier untouched; opt out with `--no-hygiene`).
 
 ## One-Line Install (Cloud VMs, Containers, & Laptops)
 
@@ -51,10 +60,12 @@ Or run `./install.sh --cursor` to symlink all 60 skills into `~/.cursor/skills/`
 ## What's Inside
 
 - **`skills/`** — All 60 `pstack` skills (including `/poteto-mode`, 22 playbooks, `/interrogate`, `/arena`, `/swarm`, `/no-comments`, `/setup-pstack`, `/poteto-help`, and all 24 `principle-*` skills).
-- **`docs/harness/`** — 1-page translation adapters so Cursor-authored orchestration skills map cleanly to each client:
+- **`docs/harness/`** - 1-page model-agnostic translation adapters so Cursor-authored orchestration skills map cleanly to each client:
   - [`antigravity.md`](./docs/harness/antigravity.md)
   - [`claude-code.md`](./docs/harness/claude-code.md)
   - [`codex.md`](./docs/harness/codex.md)
+  - [`generic.md`](./docs/harness/generic.md) (for remote, cloud, headless, or other agent harnesses)
+- **`rules/pstack-models.md`** - bundled model-agnostic `always_on` rule (`inherit` for every role) loaded automatically by Antigravity.
 - **Per-tool manifests & agents:**
   - `plugin.json` + `agents/` for Antigravity
   - `.claude-plugin/marketplace.json` + `harness/claude-code/` for Claude Code

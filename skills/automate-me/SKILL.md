@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Automate me
 
-When running outside Cursor, read the matching adapter in [docs/harness/](../../docs/harness/) (`antigravity.md`, `claude-code.md`, or `codex.md`) once per session before you follow this skill.
+When running outside Cursor, read the matching adapter in [docs/harness/](../../docs/harness/) (`antigravity.md`, `claude-code.md`, `codex.md`, or `generic.md` for other/remote harnesses) once per session before you follow this skill.
 
 A guided flow for turning the user's working conventions into a skill agents will follow. The output is one `-mode` skill tailored to them (e.g. `jay-mode`, `priya-mode`).
 

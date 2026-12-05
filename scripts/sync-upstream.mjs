@@ -130,21 +130,29 @@ try {
   const upstreamManifest = JSON.parse(readFileSync(join(upstream, "plugin.json"), "utf8"));
   const version = upstreamManifest.version;
 
-  // 1. Refresh shared root skills, docs/guide, docs/harness/claude-code.md, assets, LICENSE, and Cursor agents.
+  // 1. Refresh shared root skills, docs/guide, assets, LICENSE, and Cursor agents.
+  // Preserve local model-agnostic docs/harness/{antigravity,claude-code,codex,generic}.md.
   rmSync(join(ROOT, "skills"), { recursive: true, force: true });
   cpSync(join(upstream, "skills"), join(ROOT, "skills"), { recursive: true });
 
   rmSync(join(ROOT, "docs", "guide"), { recursive: true, force: true });
   cpSync(join(upstream, "docs", "guide"), join(ROOT, "docs", "guide"), { recursive: true });
-  cpSync(
-    join(upstream, "docs", "harness", "claude-code.md"),
-    join(ROOT, "docs", "harness", "claude-code.md"),
-  );
+  if (!existsSync(join(ROOT, "docs", "harness", "claude-code.md"))) {
+    cpSync(
+      join(upstream, "docs", "harness", "claude-code.md"),
+      join(ROOT, "docs", "harness", "claude-code.md"),
+    );
+  }
   cpSync(join(upstream, "assets", "logo.png"), join(ROOT, "assets", "logo.png"));
   cpSync(join(upstream, "LICENSE"), join(ROOT, "LICENSE"));
 
   rmSync(join(ROOT, "agents-cursor"), { recursive: true, force: true });
   cpSync(join(upstream, "agents"), join(ROOT, "agents-cursor"), { recursive: true });
+  for (const agentFile of walk(join(ROOT, "agents-cursor")).filter((f) => f.endsWith(".md"))) {
+    const raw = readFileSync(agentFile, "utf8");
+    const stripped = raw.replace(/^model:.*\r?\n/m, "");
+    if (stripped !== raw) writeFileSync(agentFile, stripped, "utf8");
+  }
 
   // 2. Build Claude Code plugin subtree under harness/claude-code/ before injecting universal root pointers.
   const ccRoot = join(ROOT, "harness", "claude-code");
@@ -154,7 +162,7 @@ try {
   cpSync(join(upstream, "docs", "guide"), join(ccRoot, "docs", "guide"), { recursive: true });
   mkdirSync(join(ccRoot, "docs", "harness"), { recursive: true });
   cpSync(
-    join(upstream, "docs", "harness", "claude-code.md"),
+    join(ROOT, "docs", "harness", "claude-code.md"),
     join(ccRoot, "docs", "harness", "claude-code.md"),
   );
   cpSync(join(upstream, "README.md"), join(ccRoot, "README.md"));
@@ -162,7 +170,7 @@ try {
 
   const classes = classifySkills(join(upstream, "skills"));
   const rootLine =
-    "When running outside Cursor, read the matching adapter in [docs/harness/](../../docs/harness/) (`antigravity.md`, `claude-code.md`, or `codex.md`) once per session before you follow this skill.";
+    "When running outside Cursor, read the matching adapter in [docs/harness/](../../docs/harness/) (`antigravity.md`, `claude-code.md`, `codex.md`, or `generic.md` for other/remote harnesses) once per session before you follow this skill.";
   const ccLine =
     "In Claude Code, read [the Claude Code adapter](../../docs/harness/claude-code.md) once per session before you follow this skill. It maps the Cursor names in pstack skills to Claude Code.";
 
