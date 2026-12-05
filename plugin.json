@@ -1,0 +1,28 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "pstack",
+  "displayName": "pstack",
+  "version": "0.15.51",
+  "description": "if you want to go fast, go deep first. pstack helps you write less, but higher quality code. rigorous agent workflows you can parallelize with confidence.",
+  "logo": "assets/logo.png",
+  "author": {
+    "name": "Lauren Tan"
+  },
+  "homepage": "https://github.com/PeiSaiYong/agent-kit",
+  "repository": "https://github.com/PeiSaiYong/agent-kit",
+  "license": "MIT",
+  "keywords": [
+    "pstack",
+    "poteto-mode",
+    "workflow",
+    "principles",
+    "agent-style",
+    "subagents",
+    "unslop"
+  ],
+  "suggestedPrompts": [
+    "/poteto-mode investigate how this subsystem works and prove your findings",
+    "/setup-pstack configure pstack model tiers for my workspace",
+    "/interrogate review my current branch diff and keep only proven findings"
+  ]
+}

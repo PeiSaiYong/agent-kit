@@ -1,0 +1,22 @@
+{
+  "name": "agent-kit",
+  "interface": {
+    "displayName": "Agent Kit (pstack)"
+  },
+  "plugins": [
+    {
+      "name": "pstack",
+      "version": "0.15.51",
+      "description": "if you want to go fast, go deep first. pstack helps you write less, but higher quality code. rigorous agent workflows you can parallelize with confidence.",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

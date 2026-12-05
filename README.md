@@ -1,0 +1,74 @@
+# agent-kit
+
+Universal, cloud-ready distribution of **[pstack](https://github.com/cursor/plugins/tree/main/pstack)** (by Lauren Tan, MIT License) packaged for **Antigravity**, **Claude Code**, **OpenAI Codex**, and **Cursor** — across laptops, remote servers, and headless cloud containers.
+
+## One-Line Install (Cloud VMs, Containers, & Laptops)
+
+Paste this into any cloud environment startup script (Codex Cloud, Cursor Cloud, Claude Code remote container, Codespaces, or a fresh laptop):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/PeiSaiYong/agent-kit/main/install.sh | sh
+```
+
+Install for all 4 tools explicitly (even before a CLI is present):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/PeiSaiYong/agent-kit/main/install.sh | sh -s -- --all
+```
+
+Or target specific tools (`--antigravity`, `--claude`, `--codex`, `--cursor`). Re-running updates `~/.agent-kit` and refreshes your plugins idempotently.
+
+---
+
+## Native Per-App Install Commands
+
+### Antigravity
+```sh
+agy plugin install https://github.com/PeiSaiYong/agent-kit
+```
+
+### Claude Code
+```sh
+claude plugin marketplace add PeiSaiYong/agent-kit
+claude plugin install pstack@agent-kit --scope user
+```
+
+### OpenAI Codex
+```sh
+codex plugin marketplace add https://github.com/PeiSaiYong/agent-kit
+codex plugin add pstack@agent-kit
+```
+
+### Cursor
+In Cursor chat:
+```text
+/add-plugin PeiSaiYong/agent-kit
+```
+Or run `./install.sh --cursor` to symlink all 60 skills into `~/.cursor/skills/` and agents into `~/.cursor/agents/`.
+
+---
+
+## What's Inside
+
+- **`skills/`** — All 60 `pstack` skills (including `/poteto-mode`, 22 playbooks, `/interrogate`, `/arena`, `/swarm`, `/no-comments`, `/setup-pstack`, `/poteto-help`, and all 24 `principle-*` skills).
+- **`docs/harness/`** — 1-page translation adapters so Cursor-authored orchestration skills map cleanly to each client:
+  - [`antigravity.md`](./docs/harness/antigravity.md)
+  - [`claude-code.md`](./docs/harness/claude-code.md)
+  - [`codex.md`](./docs/harness/codex.md)
+- **Per-tool manifests & agents:**
+  - `plugin.json` + `agents/` for Antigravity
+  - `.claude-plugin/marketplace.json` + `harness/claude-code/` for Claude Code
+  - `.agents/plugins/marketplace.json` + `.codex-plugin/plugin.json` for OpenAI Codex
+  - `.cursor-plugin/plugin.json` + `agents-cursor/` for Cursor
+
+## Syncing Upstream `pstack` Updates
+
+```sh
+node scripts/sync-upstream.mjs
+```
+
+Pulls the latest `pstack` from `cursor/plugins`, regenerates the universal and Claude Code skill trees, keeps manifests aligned, and preserves all multi-harness adapters.
+
+## License
+
+MIT — Upstream `pstack` skills and guide are copyright Lauren Tan / Cursor ([`cursor/plugins`](https://github.com/cursor/plugins/tree/main/pstack)).
