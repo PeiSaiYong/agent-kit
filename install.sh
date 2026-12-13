@@ -295,6 +295,36 @@ if os.environ.get("DO_CODEX") == "1":
 PY
 }
 
+ensure_antigravity_routing_rule() {
+  ag_dir="$HOME/.gemini"
+  ag_md="$ag_dir/GEMINI.md"
+  mkdir -p "$ag_dir"
+  if [ -f "$ag_md" ] && grep -qE "Hands-Free Astra Routing|agent-kit:astra-routing:start" "$ag_md"; then
+    return 0
+  fi
+  block='<!-- agent-kit:astra-routing:start -->
+## Hands-Free Astra Routing
+Auto-route via `astra-orchestrator` (`~/.local/bin/astra`) without me asking:
+- Run UI, browser, MCP, deploy, and 1-2 file edits directly; delegate self-contained complex algorithm/state slices or any 2-strike bug/test failure to `astra task`.
+- Run `astra review --uncommitted --intent "<goal>"` before finishing 3+ file or backend/security/state work (max 2 rounds).
+<!-- agent-kit:astra-routing:end -->'
+  cur_bytes=0
+  if [ -f "$ag_md" ]; then
+    cur_bytes="$(wc -c < "$ag_md" | tr -d ' ')"
+  fi
+  add_bytes="$(printf '\n%s\n' "$block" | wc -c | tr -d ' ')"
+  if [ $((cur_bytes + add_bytes)) -lt 10000 ]; then
+    if [ "$cur_bytes" -gt 0 ]; then
+      printf '\n%s\n' "$block" >> "$ag_md"
+    else
+      printf '%s\n' "$block" > "$ag_md"
+    fi
+    echo "  [ok] Added Hands-Free Astra Routing rule to $ag_md"
+  else
+    echo "  [skip] $ag_md is near 10 KB cap; load astra-orchestrator skill on-demand"
+  fi
+}
+
 install_antigravity() {
   echo "==> Installing for Antigravity..."
   if have agy; then
@@ -313,6 +343,7 @@ install_antigravity() {
     link_dir_entries "$KIT_DIR/custom-skills" "$HOME/.gemini/config/skills"
     echo "  [ok] Linked custom skills into $HOME/.gemini/config/skills"
   fi
+  ensure_antigravity_routing_rule
 }
 
 install_claude() {

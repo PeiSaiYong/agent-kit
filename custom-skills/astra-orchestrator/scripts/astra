@@ -353,6 +353,7 @@ REVIEW_HELP = """
 usage: astra review ["<prompt>"] [options]
 options:
   --cd <dir>                         Repository directory (default: current directory)
+  --intent <summary>                 Goal & constraints so reviewer doesn't flag intentional design choices
   --uncommitted                      Review staged, unstaged, and untracked changes
   --base <branch>                    Review changes against base branch (e.g. main)
   --commit <sha>                     Review changes introduced by a specific commit
@@ -360,7 +361,7 @@ options:
   --effort <level>                   low|medium|high|xhigh|max|ultra (default: xhigh)
   --full                             Print complete review output without truncation
 examples:
-  astra review --uncommitted --cd ~/project
+  astra review --uncommitted --intent "Remove THE GLASS viewport; keep HOUSE PLAN modal intact" --cd ~/project
   astra review "Focus on race conditions and SQL LIMIT filtering" --base main
 """.strip()
 
@@ -527,6 +528,8 @@ def parse_and_run_task(args: list[str]) -> None:
             cmd = [
                 codex_bin,
                 "exec",
+                "-c",
+                'approval_policy="never"',
                 "-m",
                 target_model,
                 "-c",
@@ -598,6 +601,7 @@ def run_review(args: list[str]) -> None:
     model = DEFAULT_MODEL
     explicit_model = False
     effort = DEFAULT_EFFORT
+    intent_text = ""
     uncommitted = False
     base_branch = ""
     commit_sha = ""
@@ -611,6 +615,11 @@ def run_review(args: list[str]) -> None:
             if i + 1 >= len(args):
                 fail_usage("--cd requires a directory path", REVIEW_HELP)
             cwd = os.path.expanduser(args[i + 1])
+            i += 2
+        elif a == "--intent":
+            if i + 1 >= len(args):
+                fail_usage("--intent requires a short goal/constraints string", REVIEW_HELP)
+            intent_text = args[i + 1].strip()
             i += 2
         elif a == "--model":
             if i + 1 >= len(args):
@@ -650,7 +659,7 @@ def run_review(args: list[str]) -> None:
     scopes_chosen = sum([1 if uncommitted else 0, 1 if base_branch else 0, 1 if commit_sha else 0])
     if scopes_chosen > 1:
         fail_usage("choose at most one of --uncommitted, --base <branch>, or --commit <sha>", REVIEW_HELP)
-    if scopes_chosen == 0 and not positionals:
+    if scopes_chosen == 0:
         uncommitted = True
 
     if not os.path.isdir(cwd):
@@ -674,21 +683,29 @@ def run_review(args: list[str]) -> None:
             eff = clamp_effort_for_model(target_model, effort)
             if last_file.exists():
                 last_file.unlink()
-            if prompt_text and scopes_chosen > 0:
+            if prompt_text or intent_text:
                 scope_desc = (
                     "staged, unstaged, and untracked changes (`git status` / `git diff`)"
                     if uncommitted
                     else (f"changes against base branch `{base_branch}` (`git diff {base_branch}...HEAD`)" if base_branch else f"commit `{commit_sha}` (`git show {commit_sha}`)")
                 )
+                intent_block = f"Intent & Non-Negotiable Constraints: {intent_text}\n" if intent_text else ""
+                focus_block = f"Focus instructions: {prompt_text}\n" if prompt_text else ""
                 review_prompt = (
-                    "Perform a cold, unbiased adversarial code review of "
-                    f"{scope_desc}.\nFocus instructions: {prompt_text}\n"
-                    "Report only concrete bugs, regressions, security/privacy leaks, or missing edge-case tests with exact file:line citations. "
-                    "If clean, state `VERDICT: CLEAN`."
+                    "Perform a cold, evidence-grounded adversarial code review of "
+                    f"{scope_desc}, reading surrounding full function/file context before flagging any delta.\n"
+                    f"{intent_block}{focus_block}"
+                    "Rules:\n"
+                    "1. Report ONLY concrete S0/S1 behavioral bugs, regressions, race conditions, security/privacy leaks, or violated constraints.\n"
+                    "2. For every finding, include exact `file:line`, severity (`S0` or `S1`), and the concrete triggering input/state or reproducible command that breaks the code.\n"
+                    "3. Omit subjective style, naming, formatting, or hypothetical future-change nitpicks.\n"
+                    "4. If no S0/S1 defect survives verification against full file context, output `VERDICT: CLEAN`."
                 )
                 cmd = [
                     codex_bin,
                     "exec",
+                    "-c",
+                    'approval_policy="never"',
                     "-m",
                     target_model,
                     "-c",
@@ -706,6 +723,8 @@ def run_review(args: list[str]) -> None:
                     codex_bin,
                     "exec",
                     "review",
+                    "-c",
+                    'approval_policy="never"',
                     "-m",
                     target_model,
                     "-c",
@@ -869,6 +888,8 @@ def run_resume(args: list[str]) -> None:
                 codex_bin,
                 "exec",
                 "resume",
+                "-c",
+                'approval_policy="never"',
                 "-m",
                 target_model,
                 "-c",
