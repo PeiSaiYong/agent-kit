@@ -305,7 +305,9 @@ PY
 
 ensure_antigravity_routing_rule() {
   if grep -Fq "Doubt Astra > trust:" "$1"; then
-    cat "$1"
+    sed '/^<!-- agent-kit:astra-routing:start -->$/,/^<!-- agent-kit:astra-routing:end -->$/ {
+      s/Never let it self-check; verify/After its self-review, independently verify/
+    }' "$1"
     return 0
   fi
   # Retire older managed blocks and trim blank lines before the new footer.
@@ -324,7 +326,7 @@ ensure_antigravity_routing_rule() {
 ## Pure Orchestrator Routing (Astra)
 Act as Tech Lead via `astra-orchestrator` (`~/.local/bin/astra`):
 - Route UI/UX, features, refactors & fixes to `astra task` (`--skill <name>`); edit <=5 lines only.
-- Doubt Astra > trust: it hallucinates easily & claims undone work is done. Never let it self-check; verify `git diff`, full tests, browser/logs & cold review yourself; own plans, `astra resume`, MCPs & deploys.
+- Doubt Astra > trust: After its self-review, independently verify `git diff`, full tests, browser/logs & cold review. Own plans, `astra resume`, MCPs & deploys.
 <!-- agent-kit:astra-routing:end -->
 EOF
 }
@@ -535,6 +537,7 @@ install_hyperframes_skills() {
   done
 }
 
+link_custom_skills "$HOME/.agents/skills"
 [ "$DO_ANTIGRAVITY" -eq 1 ] && install_antigravity
 [ "$DO_CLAUDE" -eq 1 ] && install_claude
 if [ "$DO_ANTIGRAVITY" -eq 1 ] || [ "$DO_CLAUDE" -eq 1 ]; then

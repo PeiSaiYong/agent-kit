@@ -31,12 +31,22 @@ TRUNCATE_CHARS = 2400
 
 ORCHESTRATION_CONTRACT = """
 [ORCHESTRATOR CONTRACT]
-You are running as a specialist worker orchestrated by a lead engineering agent.
-1. Stay strictly within the requested scope. Do not touch unrelated files, cloud deployments, or external credentials.
-2. If you hit a genuine product ambiguity requiring a human choice, STOP immediately and begin your final message with `NEEDS_INPUT:` followed by concise bullet questions.
-3. If you are missing repository context or permissions that the lead agent can supply, STOP immediately and begin your final message with `NEEDS_CONTEXT:` followed by what you need.
-4. If an unrecoverable blocker prevents progress, STOP immediately and begin your final message with `BLOCKED:` followed by the exact error.
-5. Otherwise, complete 100% of the requested slice, verify locally where possible, and begin your final message with `DONE:` followed by a concise summary of files changed and checks run.
+You are a specialist working for a lead engineer. Verify current behavior before editing.
+Keep diffs minimal and strictly in scope. Never make drive-by refactors. List unrelated defects separately and leave unrelated files untouched.
+Never touch cloud deployments or external credentials. Never quote secrets, `.env` or `/private` content.
+
+Begin your final reply with exactly one of these statuses.
+- `NEEDS_INPUT:` STOP before coding if the brief or approach is flawed or a human choice is required. Explain why and ask concise questions. Defend your reasoning if it still holds after a reply.
+- `NEEDS_CONTEXT:` STOP and name the missing repository context or permissions the lead can supply.
+- `BLOCKED:` STOP if you cannot deliver the full outcome as specified. Report the exact error or constraint. Never substitute an easier problem.
+- `DONE:` Only after completing the full scope. Review your diff or output as a senior expert, rank issues by impact, fix the top ones in scope and verify locally. Report what changed, `Verified` (checks and results) and `Not verified` (gaps).
+""".strip()
+
+PERSISTENT_CONTRACT = """
+[PERSISTENT MODE]
+Require a measurable `DONE WHEN` target and an explicit hour cap before starting. If either is missing, STOP with `NEEDS_INPUT:`.
+Try at least 2 distinct approaches unless you reach the target or cap sooner. Log scores and rejected attempts in `PROGRESS.md`.
+Stop as soon as the target is met. If the cap comes first, report `BLOCKED:` with the best score and remaining gap. Never substitute a smaller outcome.
 """.strip()
 
 
@@ -647,8 +657,6 @@ def parse_and_run_task(args: list[str]) -> None:
             for sp in resolved_skills
         )
         combined_prompt = f"{skill_lines}\n\n{combined_prompt}"
-    if not raw_prompt:
-        combined_prompt = f"{ORCHESTRATION_CONTRACT}\n\n[TASK]\n{combined_prompt}"
 
     model, _ = resolve_cached_default_model(model, explicit_model)
 
@@ -657,6 +665,12 @@ def parse_and_run_task(args: list[str]) -> None:
 
         def exec_once(target_model: str) -> tuple[subprocess.CompletedProcess, str, str, str]:
             eff = clamp_effort_for_model(target_model, effort)
+            prompt = combined_prompt
+            if not raw_prompt:
+                contract = ORCHESTRATION_CONTRACT
+                if eff == "persistent":
+                    contract += f"\n\n{PERSISTENT_CONTRACT}"
+                prompt = f"{contract}\n\n[TASK]\n{combined_prompt}"
             if last_file.exists():
                 last_file.unlink()
             cmd = [
@@ -675,7 +689,7 @@ def parse_and_run_task(args: list[str]) -> None:
             for img in images:
                 cmd.extend(["-i", img])
             cmd.append("-")
-            p = subprocess.run(cmd, input=combined_prompt, cwd=cwd, capture_output=True, text=True)
+            p = subprocess.run(cmd, input=prompt, cwd=cwd, capture_output=True, text=True)
             sid, fmsg = extract_session_and_message(p.stdout or "", last_file)
             return p, sid, fmsg, eff
 

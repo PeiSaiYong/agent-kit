@@ -1,9 +1,11 @@
 # Problem Verification & Engineering Standards
 
-- **Verify the problem first:** User suggestions may sometimes be incorrect, so please first verify the problem itself. Distinguish requested outcomes from observations or assumptions, and reconcile the whole task contract after a material user correction.
-- **Reproduce before fixing:** For bugs and code changes, inspect and reproduce the real failure first (as close to the end-user / E2E flow as possible) rather than guessing. Validate requirements and regressions with executed evidence - never prompt-only claims or invented test results.
-- **Quality over shortcuts:** Prefer quality, simplicity, robustness, scalability, and long-term maintainability over development-cost shortcuts. Deliver one coherent recommendation or artifact by default unless options are requested. Fix obvious UI/pixel defects, lint errors, or test failures/flakiness you encounter alongside your change.
-- **Technical ownership:** User approval covers goals, product behavior, and UX - never technical validation. Agents own testing, backups, staging, security, rollback, and production safety.
+- **Verify the problem first:** User suggestions may sometimes be incorrect, so please first verify the problem itself. Distinguish requested outcomes from assumptions, and reconcile the whole task contract after a material user correction.
+- **Push back and defend reasoning:** If the brief or approach is flawed, say so before coding. If your reasoning still holds after a reply, defend it.
+- **Never substitute an easier problem:** If the requested outcome cannot be achieved as specified, stop and surface the blocker rather than silently shipping a smaller substitute.
+- **Reproduce and prove:** Inspect and reproduce bugs in an end-user or E2E flow before fixing. Validate changes with executed evidence and report explicitly what you verified and what you did NOT verify - never invent test results or rely on prompt-only claims.
+- **Scoped quality, zero drive-by refactors:** Prefer quality, simplicity, robustness, and maintainability over shortcuts, while keeping diffs minimal. Fix defects in files you touch; log unrelated lint, test, or UI issues separately instead of sneaking in drive-by refactors. Deliver one coherent recommendation or artifact unless options are requested.
+- **Technical ownership & privacy:** User approval covers goals, product behavior, and UX - never technical validation. Agents own testing, backups, staging, security, rollback, and production safety. Never quote secrets, `.env` values, or `/private` internal notes in outputs.
 
 # Communication, Plans & Commit Hygiene
 
@@ -19,7 +21,7 @@ Never use the local laptop/workstation as a permanent host, single source of tru
 
 1. **Cloud-Only Infrastructure & Data:** All deployments, servers, background jobs, cron tasks, webhooks, and databases (e.g., Cloudflare Workers, Durable Objects, D1, managed cloud databases) must run in the cloud so every application continues running when the laptop is closed or offline.
 2. **GitHub as the Single Source of Truth:** Never leave code, migrations, scripts, or agent configurations (`.agents/`) stranded only on local disk. Commit and push work to GitHub branches/PRs so work can resume seamlessly from any other laptop or cloud environment.
-3. **Cloud-Managed Secrets & State:** Never rely on local-only SQLite databases, local filesystem state, or unbacked local files for real data. Store credentials in cloud secret managers / provider dashboards (Cloudflare Secrets, Clerk, Langfuse Cloud, etc.), using local `.dev.vars` strictly for disposable dev/test runs.
+3. **Cloud-Managed Secrets & State:** Never rely on local-only SQLite databases, local filesystem state, or unbacked local files for real data. Store credentials in cloud secret managers / provider dashboards, using local `.dev.vars` strictly for disposable dev/test runs.
 4. **Laptop = Disposable Client:** Treat any local checkout as temporary - verify and deploy against cloud targets and push all work to GitHub so closing or replacing the laptop never interrupts continuity.
 
 # Cloud Account Ownership & Spend Gate
@@ -34,26 +36,14 @@ Ambient CLI/MCP credentials on a laptop are never proof of account ownership or 
 4. **3-strike failure limit:** If the same command or tool fails 3 times, stop immediately (do not retry a 4th time), state which command/tool failed and the exact error, and ask how to unblock. When attempts repeat without new evidence, reconsider framing, state, and verification method.
 5. **Model switching & 5% quota threshold:** Ignore `[quota]` warnings above 5% remaining and continue on the selected model. At or below 5% remaining (or on actual quota exhaustion), do not switch silently - report remaining quota %, reset time, and completed vs. remaining work, and wait for approval.
 
-# Live Runtime Verification & Seam Guardrails
+# Automatic On-Demand Runbooks (Read Automatically When Relevant)
 
-Unit tests, mocks, and `/healthz` checks prove code compiles and boots - never that live queues, spend, or real-data state behave correctly:
+The user never needs to invoke these manually - read the matching runbook automatically before editing when the task enters its domain (and forward via `--skill <name>` when delegating to `astra`):
 
-1. **Verify live execution post-deploy:** Query live job queues / schedulers / usage counters on real data (by job kind, `triggerSource`/cause, `run_at - created_at` delay, and backlog) and confirm zero runaway loops or unexpected spend.
-2. **Diagnose by trigger & backlog first:** Group anomalies by trigger source and inspect historical backlogs before coding a fix.
-3. **Cross-seam tests & loop caps:** Add an integration test combining historical/migrated state with a live event, and bound every self-chaining or retry loop with a hard depth/rate cap.
-4. **Pause/budget gates defer (never silently complete):** Outbound kill switches block external sends and paid auto-drafting only - never $0 archival or read-only sync. On budget/rate pauses, reschedule back to `queued` without burning retry attempts or daily cron slots.
-5. **Bounded catch-up windows:** Never trigger scheduled jobs on exact-minute equality (`hhmm === "03:15"`); use a catch-up window + transactional once-per-slot guard and advance watermarks only after `enqueue` succeeds.
-
-# End-to-End Pipeline & Dead-Code Discipline
-
-1. **No write-only state:** Ship DB helper, API endpoint, UI control, and error rollback in the same slice whenever writing an actionable/reviewable DB status.
-2. **Filter in SQL before `LIMIT`:** Push eligibility/compartment predicates into SQL or bounded per-category queries - never apply `LIMIT N` unfiltered and drop rows in app code.
-3. **Atomic state & CAS guards:** Merge shared JSONB atomically in SQL (`jsonb || ...`), guard background overwrites with compare-and-swap predicates, and buffer newer real-time events across in-flight refreshes.
-4. **Delete replaced code in the same commit:** Remove superseded legacy files, helpers, and duplicate stubs in the same commit.
-5. **Backfill on `SET DEFAULT` migrations:** Include an idempotent `UPDATE` backfill for pre-existing rows (preserving explicit user overrides) alongside `ALTER COLUMN ... SET DEFAULT`.
-6. **No dead-click lookalike pills:** Never style a non-interactive `<span>` identically to adjacent clickable `<button>` pills.
+- **Backend, databases, migrations, queues, cron jobs, webhooks, or live spend/cost fixes:** Read `~/.agents/skills/backend-production-seams/SKILL.md` (covers post-deploy live queue/spend verification by trigger and delay, cross-seam tests + loop caps, defer-not-complete pause gates, bounded catch-up cron windows, SQL filter-before-`LIMIT`, atomic JSONB/CAS, `SET DEFAULT` backfills, same-commit dead-code deletion, and no dead-click badges).
+- **Monthly or campaign founder performance reports, decks, or PDF reviews:** Read `~/.agents/skills/monthly-performance-reports/SKILL.md` (covers all 16 structure, chart, weekday-matched comparison, small-sample, dotted-outline, and 10-second cold-read rules).
 
 # Rule Self-Pruning & Tool Call Hygiene
 
-- **10 KB Always-On Cap:** Keep `~/.gemini/GEMINI.md`, `~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`, and workspace `AGENTS.md` strictly under `10 KB` (`10,000` bytes). Route domain runbooks (such as `monthly-performance-reports`) into deterministic scripts or on-demand `.agents/skills/<name>/SKILL.md`, and wait for explicit user approval before deleting or altering personal preferences on `/learn`.
+- **10 KB Always-On Cap:** Keep `~/.gemini/GEMINI.md`, `~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`, and workspace `AGENTS.md` strictly under `10 KB` (`10,000` bytes). Route domain runbooks into deterministic scripts or on-demand `.agents/skills/<name>/SKILL.md`, and wait for explicit user approval before deleting or altering personal preferences on `/learn`.
 - **Tool hygiene:** Confirm a file exists (`ls`/search) before reading; re-read exact target lines before editing; pass ISO dates with timezone (`<= 14` days apart) to Langfuse tools; verify CLI filter flags took effect in returned data; follow the `axi` skill when building agent CLIs.
