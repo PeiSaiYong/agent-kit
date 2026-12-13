@@ -415,7 +415,7 @@ install_antigravity() {
     cp "$KIT_DIR/rules/no-generative-ui.md" "$dst/rules/no-generative-ui.md"
   fi
   mkdir -p "$HOME/.gemini/config/rules" "$HOME/.gemini/config/skills"
-  cp "$KIT_DIR/rules/no-generative-ui.md" "$HOME/.gemini/config/rules/no-generative-ui.md"
+  ln -sfn "$dst/rules/no-generative-ui.md" "$HOME/.gemini/config/rules/no-generative-ui.md"
   ln -sfn "$KIT_DIR/antigravity-overrides/skills/generative_ui" "$HOME/.gemini/config/skills/generative_ui"
   if [ -d "$HOME/.gemini/antigravity-cli" ]; then
     mkdir -p "$HOME/.gemini/antigravity-cli/skills"
@@ -529,20 +529,30 @@ install_hyperframes_skills() {
   fi
   for s in hyperframes hyperframes-cli hyperframes-registry media-use reverse-any-video style-sampling figma slideshow remotion-to-hyperframes; do
     [ -d "$HOME/.agents/skills/$s" ] || continue
-    [ "$DO_ANTIGRAVITY" -eq 1 ] && mkdir -p "$HOME/.gemini/config/skills" && ln -sfn "$HOME/.agents/skills/$s" "$HOME/.gemini/config/skills/$s"
-    [ "$DO_CODEX" -eq 1 ] && mkdir -p "$HOME/.codex/skills" && ln -sfn "$HOME/.agents/skills/$s" "$HOME/.codex/skills/$s"
-    [ "$DO_CLAUDE" -eq 1 ] && mkdir -p "$HOME/.claude/skills" && ln -sfn "$HOME/.agents/skills/$s" "$HOME/.claude/skills/$s"
+    if [ "$DO_ANTIGRAVITY" -eq 1 ]; then
+      mkdir -p "$HOME/.gemini/config/skills"
+      ln -sfn "$HOME/.agents/skills/$s" "$HOME/.gemini/config/skills/$s"
+    fi
+    if [ "$DO_CODEX" -eq 1 ]; then
+      mkdir -p "$HOME/.codex/skills"
+      ln -sfn "$HOME/.agents/skills/$s" "$HOME/.codex/skills/$s"
+    fi
+    if [ "$DO_CLAUDE" -eq 1 ]; then
+      mkdir -p "$HOME/.claude/skills"
+      ln -sfn "$HOME/.agents/skills/$s" "$HOME/.claude/skills/$s"
+    fi
   done
+  return 0
 }
 
 link_custom_skills "$HOME/.agents/skills"
-[ "$DO_ANTIGRAVITY" -eq 1 ] && install_antigravity
-[ "$DO_CLAUDE" -eq 1 ] && install_claude
+if [ "$DO_ANTIGRAVITY" -eq 1 ]; then install_antigravity; fi
+if [ "$DO_CLAUDE" -eq 1 ]; then install_claude; fi
 if [ "$DO_ANTIGRAVITY" -eq 1 ] || [ "$DO_CLAUDE" -eq 1 ]; then
   install_custom_bins
 fi
-[ "$DO_CODEX" -eq 1 ] && install_codex
-[ "$DO_CURSOR" -eq 1 ] && install_cursor
+if [ "$DO_CODEX" -eq 1 ]; then install_codex; fi
+if [ "$DO_CURSOR" -eq 1 ]; then install_cursor; fi
 install_hyperframes_skills
 apply_hygiene
 

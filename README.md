@@ -60,7 +60,7 @@ Or run `./install.sh --cursor` to symlink all 60 skills into `~/.cursor/skills/`
 ## What's Inside
 
 - **`skills/`** — All 60 `pstack` skills (including `/poteto-mode`, 22 playbooks, `/interrogate`, `/arena`, `/swarm`, `/no-comments`, `/setup-pstack`, `/poteto-help`, and all 24 `principle-*` skills).
-- **`custom-skills/`** - Custom orchestration skills preserved across upstream `pstack` syncs, including **`astra-orchestrator`** (`~/.local/bin/astra`: model-agnostic delegation to OpenAI Codex CLI inheriting the active default model, with closed-loop `--verify` + cold-review self-healing, resumable `SESSION_ID` threads, and `astra stats` token telemetry).
+- **`custom-skills/`** - Custom skills preserved across upstream `pstack` syncs, including **`astra-orchestrator`** (`~/.local/bin/astra`: explicit on-demand CLI bridge to OpenAI Codex CLI for cold `astra review` diff audits, `astra stats` token telemetry, and optional `--verify` tasks without automatic coding routing).
 - **`docs/harness/`** - 1-page model-agnostic translation adapters so Cursor-authored orchestration skills map cleanly to each client:
   - [`antigravity.md`](./docs/harness/antigravity.md)
   - [`claude-code.md`](./docs/harness/claude-code.md)
