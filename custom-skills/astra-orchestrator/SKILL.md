@@ -16,9 +16,9 @@ Use the bundled AXI wrapper (`~/.local/bin/astra`, or `./scripts/astra` relative
 1. **You (Neon / Carbon) are the Persistent Tech Lead:**
    - Own whole-repository context, task decomposition, checklists, MCP tools (Langfuse, Cloudflare, Figma, Clerk, Chrome DevTools), browser verification, git pushes, and cloud deploys.
    - Never delegate OAuth flows, MCP plugins, or cloud deployments to Astra. Keep Astra strictly on **local files and local tests** so cross-app auth popups never happen.
-2. **Astra (`gpt-6.3-astra`, auto-falling back to `gpt-6.2-astra` on ProLite tiers) is the Surgical Sniper & Cold Judge:**
+2. **Astra (`gpt-6.3-astra`) is the Surgical Sniper & Cold Judge:**
    - Send Astra tight, self-contained specs (1–5 files, clear acceptance tests, explicit invariants).
-   - `astra` automatically overrides ambient `persistent` config with `xhigh` reasoning effort by default so bounded tickets finish fast instead of spinning for hours (pass `--effort persistent` or `--effort max` only when explicitly warranted), and automatically falls back from `gpt-6.3-astra` to `gpt-6.2-astra` for 6 hours (or until `~/.codex/auth.json` changes) when the signed-in ChatGPT plan gates `6.3`.
+   - `astra` automatically runs `codex update` every 12 hours (and immediately self-updates if a newly released model slug is rejected by an older CLI before falling back to `gpt-6.2-astra`), and overrides ambient `persistent` config with `xhigh` reasoning effort by default so bounded tickets finish fast instead of spinning for hours (pass `--effort persistent` or `--effort max` only when explicitly warranted).
 
 ## Commands
 

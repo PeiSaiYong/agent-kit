@@ -351,6 +351,7 @@ install_custom_bins() {
 install_codex() {
   echo "==> Installing for OpenAI Codex..."
   if have codex; then
+    codex update </dev/null >/dev/null 2>&1 || true
     if codex plugin marketplace list 2>/dev/null | grep -q "agent-kit"; then
       codex plugin marketplace upgrade agent-kit || true
     else

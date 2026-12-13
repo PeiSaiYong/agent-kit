@@ -14,6 +14,7 @@ import time
 DEFAULT_MODEL = os.environ.get("ASTRA_MODEL", "gpt-6.3-astra")
 FALLBACK_MODEL = os.environ.get("ASTRA_FALLBACK_MODEL", "gpt-6.2-astra")
 TIER_CACHE_TTL_SECONDS = 6 * 3600
+AUTO_UPDATE_TTL_SECONDS = 12 * 3600
 DEFAULT_EFFORT = os.environ.get("ASTRA_EFFORT", "xhigh")
 VALID_EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra", "persistent")
 VALID_SANDBOXES = ("workspace-write", "read-only")
@@ -133,6 +134,53 @@ def check_auth(codex_bin: str) -> tuple[bool, str]:
     first_line = combined.splitlines()[0].strip() if combined else "not logged in"
     ok = proc.returncode == 0 and "logged in" in combined.lower() and "not logged in" not in combined.lower()
     return ok, first_line
+
+
+def codex_version(codex_bin: str) -> str:
+    try:
+        proc = subprocess.run([codex_bin, "--version"], capture_output=True, text=True, timeout=10)
+        return ((proc.stdout or "") + (proc.stderr or "")).strip().splitlines()[0]
+    except Exception:
+        return "unknown"
+
+
+def ensure_codex_fresh(codex_bin: str, *, force: bool = False) -> tuple[bool, str, str]:
+    """Run `codex update` automatically when stale (>12h) or forced; clears model tier cache on version bump."""
+    if not force and os.environ.get("ASTRA_NO_AUTO_UPDATE") == "1":
+        v = codex_version(codex_bin)
+        return False, v, v
+    stamp_file = state_cache_dir() / "last_codex_update.json"
+    now = time.time()
+    if not force and stamp_file.is_file():
+        try:
+            st = json.loads(stamp_file.read_text(encoding="utf-8"))
+            if now - float(st.get("ts", 0)) < AUTO_UPDATE_TTL_SECONDS:
+                v = str(st.get("version") or codex_version(codex_bin))
+                return False, v, v
+        except (OSError, ValueError, json.JSONDecodeError):
+            pass
+
+    before_ver = codex_version(codex_bin)
+    try:
+        subprocess.run(
+            [codex_bin, "update"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+    except Exception:
+        pass
+    after_ver = codex_version(codex_bin)
+    stamp_file.write_text(
+        json.dumps({"ts": now, "before": before_ver, "version": after_ver}, indent=2),
+        encoding="utf-8",
+    )
+    if after_ver != before_ver:
+        tier_cache = state_cache_dir() / "tier_model.json"
+        if tier_cache.exists():
+            tier_cache.unlink()
+    return after_ver != before_ver, before_ver, after_ver
 
 
 def recent_sessions(limit: int = 5) -> list[dict]:
@@ -282,6 +330,7 @@ help:
   astra review ["<prompt>"] [--cd <dir>] [--uncommitted | --base <branch> | --commit <sha>]
   astra resume <session_id|--last> "<prompt>" [--cd <dir>] [--effort xhigh]
   astra view <session_id|--last> [--full]
+  astra update
 """.strip()
 
 TASK_HELP = """
@@ -348,7 +397,9 @@ def cmd_home() -> None:
         return
 
     ok, status_line = check_auth(codex_bin)
+    _, _, ver = ensure_codex_fresh(codex_bin, force=False)
     eff_model, model_note = resolve_cached_default_model(DEFAULT_MODEL, explicit_model=False)
+    sys.stdout.write(f"codex_cli: {ver} (auto-updates via `codex update`)\n")
     sys.stdout.write(f"auth: {status_line}\n")
     if model_note:
         sys.stdout.write(f"active_model: {eff_model} ({model_note})\n")
@@ -453,6 +504,7 @@ def parse_and_run_task(args: list[str]) -> None:
     codex_bin = find_codex()
     if not codex_bin:
         fail_runtime("codex CLI is not installed on PATH", "Install `@openai/codex` and run `codex login`")
+    ensure_codex_fresh(codex_bin, force=False)
     ok, auth_msg = check_auth(codex_bin)
     if not ok:
         fail_runtime(f"Codex is not authenticated ({auth_msg})", "Run `codex login` in Antigravity terminal")
@@ -496,15 +548,19 @@ def parse_and_run_task(args: list[str]) -> None:
             return p, sid, fmsg, eff
 
         proc, session_id, final_msg, used_effort = exec_once(model)
-        if (
-            proc.returncode != 0
-            and not explicit_model
-            and model != FALLBACK_MODEL
-            and is_tier_unsupported_error(final_msg, proc.stdout or "", proc.stderr or "")
-        ):
-            record_tier_fallback(FALLBACK_MODEL)
-            model = FALLBACK_MODEL
-            proc, session_id, final_msg, used_effort = exec_once(model)
+        if proc.returncode != 0 and is_tier_unsupported_error(final_msg, proc.stdout or "", proc.stderr or ""):
+            bumped, _, _ = ensure_codex_fresh(codex_bin, force=True)
+            if bumped:
+                proc, session_id, final_msg, used_effort = exec_once(model)
+            if (
+                proc.returncode != 0
+                and not explicit_model
+                and model != FALLBACK_MODEL
+                and is_tier_unsupported_error(final_msg, proc.stdout or "", proc.stderr or "")
+            ):
+                record_tier_fallback(FALLBACK_MODEL)
+                model = FALLBACK_MODEL
+                proc, session_id, final_msg, used_effort = exec_once(model)
 
         status = detect_status(final_msg, proc.returncode)
         payload = {
@@ -603,6 +659,7 @@ def run_review(args: list[str]) -> None:
     codex_bin = find_codex()
     if not codex_bin:
         fail_runtime("codex CLI is not installed on PATH", "Install `@openai/codex` and run `codex login`")
+    ensure_codex_fresh(codex_bin, force=False)
     ok, auth_msg = check_auth(codex_bin)
     if not ok:
         fail_runtime(f"Codex is not authenticated ({auth_msg})", "Run `codex login` in Antigravity terminal")
@@ -670,15 +727,19 @@ def run_review(args: list[str]) -> None:
             return p, sid, fmsg, eff
 
         proc, session_id, final_msg, used_effort = exec_review_once(model)
-        if (
-            proc.returncode != 0
-            and not explicit_model
-            and model != FALLBACK_MODEL
-            and is_tier_unsupported_error(final_msg, proc.stdout or "", proc.stderr or "")
-        ):
-            record_tier_fallback(FALLBACK_MODEL)
-            model = FALLBACK_MODEL
-            proc, session_id, final_msg, used_effort = exec_review_once(model)
+        if proc.returncode != 0 and is_tier_unsupported_error(final_msg, proc.stdout or "", proc.stderr or ""):
+            bumped, _, _ = ensure_codex_fresh(codex_bin, force=True)
+            if bumped:
+                proc, session_id, final_msg, used_effort = exec_review_once(model)
+            if (
+                proc.returncode != 0
+                and not explicit_model
+                and model != FALLBACK_MODEL
+                and is_tier_unsupported_error(final_msg, proc.stdout or "", proc.stderr or "")
+            ):
+                record_tier_fallback(FALLBACK_MODEL)
+                model = FALLBACK_MODEL
+                proc, session_id, final_msg, used_effort = exec_review_once(model)
 
         status = "error" if proc.returncode != 0 and not final_msg else "done"
         payload = {
@@ -790,6 +851,7 @@ def run_resume(args: list[str]) -> None:
     codex_bin = find_codex()
     if not codex_bin:
         fail_runtime("codex CLI is not installed on PATH", "Install `@openai/codex` and run `codex login`")
+    ensure_codex_fresh(codex_bin, force=False)
     ok, auth_msg = check_auth(codex_bin)
     if not ok:
         fail_runtime(f"Codex is not authenticated ({auth_msg})", "Run `codex login` in Antigravity terminal")
@@ -828,15 +890,19 @@ def run_resume(args: list[str]) -> None:
             return p, sid, fmsg, eff
 
         proc, session_id, final_msg, used_effort = exec_resume_once(model)
-        if (
-            proc.returncode != 0
-            and not explicit_model
-            and model != FALLBACK_MODEL
-            and is_tier_unsupported_error(final_msg, proc.stdout or "", proc.stderr or "")
-        ):
-            record_tier_fallback(FALLBACK_MODEL)
-            model = FALLBACK_MODEL
-            proc, session_id, final_msg, used_effort = exec_resume_once(model)
+        if proc.returncode != 0 and is_tier_unsupported_error(final_msg, proc.stdout or "", proc.stderr or ""):
+            bumped, _, _ = ensure_codex_fresh(codex_bin, force=True)
+            if bumped:
+                proc, session_id, final_msg, used_effort = exec_resume_once(model)
+            if (
+                proc.returncode != 0
+                and not explicit_model
+                and model != FALLBACK_MODEL
+                and is_tier_unsupported_error(final_msg, proc.stdout or "", proc.stderr or "")
+            ):
+                record_tier_fallback(FALLBACK_MODEL)
+                model = FALLBACK_MODEL
+                proc, session_id, final_msg, used_effort = exec_resume_once(model)
 
         effective_id = session_id or target_session
         status = detect_status(final_msg, proc.returncode)
@@ -910,6 +976,20 @@ def run_view(args: list[str]) -> None:
     )
 
 
+def run_update(args: list[str]) -> None:
+    if "--help" in args or "-h" in args:
+        sys.stdout.write("usage: astra update\nRuns `codex update` non-interactively and clears stale model tier caches.\n")
+        return
+    if args:
+        fail_usage(f"unknown argument '{args[0]}' for `update`", "usage: astra update")
+    codex_bin = find_codex()
+    if not codex_bin:
+        fail_runtime("codex CLI is not installed on PATH", "Install `@openai/codex` and run `codex login`")
+    bumped, before_v, after_v = ensure_codex_fresh(codex_bin, force=True)
+    state = "updated" if bumped else "up_to_date"
+    sys.stdout.write(f"codex_update:\n  state: {state}\n  before: {before_v}\n  current: {after_v}\n")
+
+
 def main() -> None:
     argv = sys.argv[1:]
     if not argv:
@@ -929,8 +1009,10 @@ def main() -> None:
         run_resume(rest)
     elif sub == "view":
         run_view(rest)
+    elif sub == "update":
+        run_update(rest)
     else:
-        fail_usage(f"unknown subcommand '{sub}' (valid: task, review, resume, view)", HOME_HELP)
+        fail_usage(f"unknown subcommand '{sub}' (valid: task, review, resume, view, update)", HOME_HELP)
 
 
 if __name__ == "__main__":
