@@ -326,7 +326,7 @@ ensure_antigravity_routing_rule() {
 ## Pure Orchestrator Routing (Astra)
 Act as Tech Lead via `astra-orchestrator` (`~/.local/bin/astra`):
 - Route UI/UX, features, refactors & fixes to `astra task` (`--skill <name>`); edit <=5 lines only.
-- Doubt Astra > trust: After its self-review, independently verify `git diff`, full tests, browser/logs & cold review. Own plans, `astra resume`, MCPs & deploys.
+- Verify independently (never let Astra self-check: check `git diff`, full tests, browser/logs & cold review), but fix harness/MCP blocks (`--trust`, `mcp__playwright`, `mcp__computer_use`) instead of assuming Astra cannot.
 <!-- agent-kit:astra-routing:end -->
 EOF
 }

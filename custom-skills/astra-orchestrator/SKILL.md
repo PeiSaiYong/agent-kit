@@ -21,11 +21,12 @@ Use `~/.local/bin/astra` (or `./scripts/astra` relative to this `SKILL.md`) so *
    - **Skill Forwarding (`--skill <name>`).** Automatically pass one `--skill` per relevant design or domain skill in `.agents/skills/` or `~/.agents/skills/`. Never wait for the user to name a skill.
      - Pass `--skill backend-production-seams` for backend, database, migration, queue, cron, webhook or live-cost work.
      - Pass `--skill monthly-performance-reports` for monthly or campaign performance reports, decks or PDF reviews.
-   - **Independent verification.** Astra reviews its own draft before `DONE:`. After every `astra task` or `astra resume`, verify its claims yourself in Antigravity.
+   - **Independent verification.** Astra reviews its own draft before `DONE:`. After every `astra task` or `astra resume`, verify its claims yourself in Antigravity (never let Astra self-certify):
      1. Run `git status -sb` and read `git diff` against every requirement in the brief.
      2. Run the **full** project verification commands (`typecheck`, full test suite, production `build`) yourself and check the test count.
      3. For non-trivial changes, run a **fresh cold** `astra review --uncommitted --intent "<goal & constraints>"` session (separate session ID, zero shared memory with the builder) to catch hidden edge cases.
      4. Verify UI/visual rendering via real Playwright/browser screenshots (`read_file`) and verify runtime/cloud issues via live logs and spend rules directly in Antigravity.
+   - **Equip & diagnose the terminal harness (never blame the model for harness blocks):** `astra` passes `--trust`, `sandbox_workspace_write.network_access=true`, and preserved `sandbox_mode` across `task`/`resume` so Astra receives outside-sandbox `mcp__playwright` (25+ browser/vision/devtools tools, screenshots in `/tmp/playwright-mcp`) and `mcp__computer_use` (`SkyComputerUseClient` macOS CUA tools) without triggering macOS Seatbelt crashes on raw Chromium/WebKit shell launches. Whenever Astra reports a sandbox, read-only, or browser block, inspect `~/.codex/config.toml` and `scripts/astra` to fix the harness wiring rather than assuming Astra is incapable.
    - **Persistence Steering (`astra resume`):** If Astra stops at 80%, misses a user constraint, or fails a test/visual check, steer it back in via `astra resume <session_id> "<exact correction>"` until 100% verified (max 2 fix rounds before escalating to the user).
    - **Authenticated Tools, MCPs & Deploys:** Execute `git push`, Cloudflare `wrangler deploy`, Langfuse, Clerk, Figma MCP, and OAuth actions yourself in Antigravity—never pass credentials to Astra.
 

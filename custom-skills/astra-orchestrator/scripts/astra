@@ -34,6 +34,7 @@ ORCHESTRATION_CONTRACT = """
 You are a specialist working for a lead engineer. Verify current behavior before editing.
 Keep diffs minimal and strictly in scope. Never make drive-by refactors. List unrelated defects separately and leave unrelated files untouched.
 Never touch cloud deployments or external credentials. Never quote secrets, `.env` or `/private` content.
+For live browser, UI, or visual checks, use your `mcp__playwright` (vision + devtools, screenshots in `/tmp/playwright-mcp`) or `mcp__computer_use` MCP tools—which run outside the macOS Seatbelt sandbox—never launch raw Playwright/Chromium/WebKit binaries inside sandboxed shell commands (where macOS Seatbelt blocks Mach port rendezvous and crashes the browser).
 
 Begin your final reply with exactly one of these statuses.
 - `NEEDS_INPUT:` STOP before coding if the brief or approach is flawed or a human choice is required. Explain why and ask concise questions. Defend your reasoning if it still holds after a reply.
@@ -125,14 +126,31 @@ def clamp_effort_for_model(model: str, effort: str) -> str:
     return effort
 
 
-def codex_run_options(model: str, effort: str, speed: str) -> list[str]:
+def subprocess_env() -> dict[str, str]:
+    env = os.environ.copy()
+    local_bin = str(pathlib.Path.home() / ".local" / "bin")
+    path_parts = [p for p in env.get("PATH", "").split(os.pathsep) if p]
+    if local_bin not in path_parts:
+        env["PATH"] = os.pathsep.join([local_bin, *path_parts])
+    return env
+
+
+def codex_run_options(model: str, effort: str, speed: str, sandbox: str | None = None) -> list[str]:
     options = [
-        "-c", 'approval_policy="never"',
+        "-c", 'approval_policy="on-request"',
+        "-c", 'approvals_reviewer="auto_review"',
         "-m", model,
         "-c", f'model_reasoning_effort="{effort}"',
     ]
     if speed == "fast":
         options.extend(["-c", 'service_tier="priority"'])
+    if sandbox == "workspace-write":
+        options.extend([
+            "-c", 'sandbox_mode="workspace-write"',
+            "-c", "sandbox_workspace_write.network_access=true",
+        ])
+    elif sandbox == "read-only":
+        options.extend(["-c", 'sandbox_mode="read-only"'])
     return options
 
 
@@ -344,6 +362,22 @@ def extract_session_and_message(jsonl_stdout: str, last_msg_file: pathlib.Path) 
     return session_id, final_msg
 
 
+def load_cached_output(session_id: str) -> dict | None:
+    cache_dir = state_cache_dir()
+    if session_id:
+        safe_id = re.sub(r"[^a-zA-Z0-9_.-]", "_", session_id)
+        target = cache_dir / f"{safe_id}.json"
+    else:
+        target = cache_dir / "last.json"
+    if not target.is_file():
+        return None
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
 def save_cached_output(session_id: str, payload: dict) -> None:
     if not session_id:
         return
@@ -479,6 +513,7 @@ usage: astra resume <session_id|--last> "<prompt>" [options]
 options:
   --cd <dir>                         Working directory (default: current directory)
   --model <slug>                     Codex model slug (default: gpt-6.3-astra)
+  --sandbox <mode>                   workspace-write | read-only (default: saved session mode or workspace-write)
 {RUN_OPTIONS_HELP}
   --image <file>                     Attach image file (repeatable)
   --raw-prompt                       Do not append the orchestrator status reminder
@@ -676,9 +711,10 @@ def parse_and_run_task(args: list[str]) -> None:
             cmd = [
                 codex_bin,
                 "exec",
-                *codex_run_options(target_model, eff, speed),
+                *codex_run_options(target_model, eff, speed, sandbox),
                 "-s",
                 sandbox,
+                "--trust",
                 "--skip-git-repo-check",
                 "--json",
                 "-o",
@@ -689,7 +725,7 @@ def parse_and_run_task(args: list[str]) -> None:
             for img in images:
                 cmd.extend(["-i", img])
             cmd.append("-")
-            p = subprocess.run(cmd, input=prompt, cwd=cwd, capture_output=True, text=True)
+            p = subprocess.run(cmd, input=prompt, cwd=cwd, env=subprocess_env(), capture_output=True, text=True)
             sid, fmsg = extract_session_and_message(p.stdout or "", last_file)
             return p, sid, fmsg, eff
 
@@ -716,6 +752,7 @@ def parse_and_run_task(args: list[str]) -> None:
             "model": model,
             "effort": used_effort,
             "speed": speed,
+            "sandbox": sandbox,
             "cwd": cwd,
             "message": final_msg,
             "returncode": proc.returncode,
@@ -848,21 +885,23 @@ def run_review(args: list[str]) -> None:
                 cmd = [
                     codex_bin,
                     "exec",
-                    *codex_run_options(target_model, eff, speed),
+                    *codex_run_options(target_model, eff, speed, "read-only"),
                     "-s",
                     "read-only",
+                    "--trust",
                     "--json",
                     "-o",
                     str(last_file),
                     "-",
                 ]
-                p = subprocess.run(cmd, input=review_prompt, cwd=cwd, capture_output=True, text=True)
+                p = subprocess.run(cmd, input=review_prompt, cwd=cwd, env=subprocess_env(), capture_output=True, text=True)
             else:
                 cmd = [
                     codex_bin,
                     "exec",
                     "review",
-                    *codex_run_options(target_model, eff, speed),
+                    *codex_run_options(target_model, eff, speed, "read-only"),
+                    "--trust",
                     "--json",
                     "-o",
                     str(last_file),
@@ -875,7 +914,7 @@ def run_review(args: list[str]) -> None:
                     cmd.extend(["--commit", commit_sha])
                 if prompt_text:
                     cmd.append(prompt_text)
-                p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+                p = subprocess.run(cmd, cwd=cwd, env=subprocess_env(), capture_output=True, text=True)
             sid, fmsg = extract_session_and_message(p.stdout or "", last_file)
             return p, sid, fmsg, eff
 
@@ -905,6 +944,7 @@ def run_review(args: list[str]) -> None:
             "model": model,
             "effort": used_effort,
             "speed": speed,
+            "sandbox": "read-only",
             "cwd": cwd,
             "message": final_msg,
             "returncode": proc.returncode,
@@ -935,6 +975,7 @@ def run_resume(args: list[str]) -> None:
     model = DEFAULT_MODEL
     explicit_model = False
     effort, speed = run_defaults(RESUME_HELP)
+    sandbox: str | None = None
     use_last = False
     full = False
     raw_prompt = False
@@ -954,6 +995,11 @@ def run_resume(args: list[str]) -> None:
                 fail_usage("--model requires a model slug", RESUME_HELP)
             model = args[i + 1]
             explicit_model = True
+            i += 2
+        elif a == "--sandbox":
+            if i + 1 >= len(args) or args[i + 1] not in VALID_SANDBOXES:
+                fail_usage(f"invalid --sandbox (valid: {', '.join(VALID_SANDBOXES)})", RESUME_HELP)
+            sandbox = args[i + 1]
             i += 2
         elif a == "--effort":
             effort = parse_run_flag(args, i, RESUME_HELP)
@@ -1014,6 +1060,10 @@ def run_resume(args: list[str]) -> None:
         fail_runtime(f"Codex is not authenticated ({auth_msg})", "Run `codex login` in Antigravity terminal")
 
     model, _ = resolve_cached_default_model(model, explicit_model)
+    cached = load_cached_output("" if use_last else target_session)
+    if sandbox is None:
+        saved_sb = cached.get("sandbox") if cached else None
+        sandbox = saved_sb if saved_sb in VALID_SANDBOXES else "workspace-write"
 
     with tempfile.TemporaryDirectory(prefix="astra-res-") as tmpdir:
         last_file = pathlib.Path(tmpdir) / "last_message.txt"
@@ -1026,7 +1076,8 @@ def run_resume(args: list[str]) -> None:
                 codex_bin,
                 "exec",
                 "resume",
-                *codex_run_options(target_model, eff, speed),
+                *codex_run_options(target_model, eff, speed, sandbox),
+                "--trust",
                 "--skip-git-repo-check",
                 "--json",
                 "-o",
@@ -1039,7 +1090,7 @@ def run_resume(args: list[str]) -> None:
             else:
                 cmd.append(target_session)
             cmd.append("-")
-            p = subprocess.run(cmd, input=prompt_text, cwd=cwd, capture_output=True, text=True)
+            p = subprocess.run(cmd, input=prompt_text, cwd=cwd, env=subprocess_env(), capture_output=True, text=True)
             sid, fmsg = extract_session_and_message(p.stdout or "", last_file)
             return p, sid, fmsg, eff
 
@@ -1067,6 +1118,7 @@ def run_resume(args: list[str]) -> None:
             "model": model,
             "effort": used_effort,
             "speed": speed,
+            "sandbox": sandbox,
             "cwd": cwd,
             "message": final_msg,
             "returncode": proc.returncode,
