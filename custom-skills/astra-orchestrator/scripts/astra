@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AXI wrapper for orchestrating OpenAI Codex CLI (gpt-6.3-astra) from Antigravity / Claude Code."""
+"""AXI wrapper for orchestrating OpenAI Codex CLI from Antigravity / Claude Code."""
 
 import datetime
 import glob
@@ -13,28 +13,39 @@ import sys
 import tempfile
 import time
 
+sys.dont_write_bytecode = True
+
+try:
+    import tomllib
+except ImportError:  # pragma: no cover - Python < 3.11 fallback
+    tomllib = None
+
 
 def normalize_effort(effort: str) -> str:
     return "ultra" if effort == "ultracode" else effort
 
 
-DEFAULT_MODEL = os.environ.get("ASTRA_MODEL", "gpt-6.3-astra")
-FALLBACK_MODEL = os.environ.get("ASTRA_FALLBACK_MODEL", "gpt-6.2-astra")
+DEFAULT_MODEL = os.environ.get("ASTRA_MODEL", "inherit").strip() or "inherit"
+FALLBACK_MODEL = os.environ.get("ASTRA_FALLBACK_MODEL", "").strip()
 TIER_CACHE_TTL_SECONDS = 6 * 3600
 AUTO_UPDATE_TTL_SECONDS = 12 * 3600
 DEFAULT_EFFORT = normalize_effort(os.environ.get("ASTRA_EFFORT", "xhigh"))
 DEFAULT_SPEED = os.environ.get("ASTRA_SPEED", "fast").strip().lower() or "fast"
+DEFAULT_MAX_ROUNDS = 2
 VALID_EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra", "ultracode", "persistent")
+EFFORT_SLUG_RE = re.compile(r"^[a-z][a-z0-9_-]{1,23}$")
 VALID_SPEEDS = ("fast", "inherit")
 VALID_SANDBOXES = ("workspace-write", "read-only")
-TRUNCATE_CHARS = 2400
+TRUNCATE_CHARS = 16000
 
 ORCHESTRATION_CONTRACT = """
 [ORCHESTRATOR CONTRACT]
 You are a specialist working for a lead engineer. Verify current behavior before editing.
 Keep diffs minimal and strictly in scope. Never make drive-by refactors. List unrelated defects separately and leave unrelated files untouched.
 Never touch cloud deployments or external credentials. Never quote secrets, `.env` or `/private` content.
-For live browser, UI, or visual checks, use your `mcp__playwright` (vision + devtools, screenshots in `/tmp/playwright-mcp`) or `mcp__computer_use` MCP tools—which run outside the macOS Seatbelt sandbox—never launch raw Playwright/Chromium/WebKit binaries inside sandboxed shell commands (where macOS Seatbelt blocks Mach port rendezvous and crashes the browser).
+Never invent or add external CLI flags, config keys, or API fields without verifying them against local `--help`, schema, or installed package source first; list anything unverifiable locally under `Not verified`.
+Never overfit regexes, prompts, or logic to specific example nouns from tests when a general domain rule is required.
+For live browser, UI, or visual checks, use your `mcp__playwright` (vision + devtools, screenshots in `/tmp/playwright-mcp`) or `mcp__computer_use` MCP tools - which run outside the macOS Seatbelt sandbox - never launch raw Playwright/Chromium/WebKit binaries inside sandboxed shell commands (where macOS Seatbelt blocks Mach port rendezvous and crashes the browser).
 
 Begin your final reply with exactly one of these statuses.
 - `NEEDS_INPUT:` STOP before coding if the brief or approach is flawed or a human choice is required. Explain why and ask concise questions. Defend your reasoning if it still holds after a reply.
@@ -88,8 +99,39 @@ def auth_file_mtime() -> float:
         return 0.0
 
 
+def read_configured_codex_model() -> str:
+    """Return top-level model from ~/.codex/config.toml if set, else 'codex-default'."""
+    cfg_p = pathlib.Path.home() / ".codex" / "config.toml"
+    if not cfg_p.is_file():
+        return "codex-default"
+    try:
+        raw = cfg_p.read_text(encoding="utf-8", errors="replace")
+        if tomllib is not None:
+            data = tomllib.loads(raw)
+            mdl = data.get("model")
+            if isinstance(mdl, str) and mdl.strip():
+                return mdl.strip()
+        else:
+            for line in raw.splitlines():
+                stripped = line.strip()
+                if stripped.startswith("["):
+                    break
+                m = re.match(r'^model\s*=\s*["\']([^"\']+)["\']', stripped)
+                if m:
+                    return m.group(1).strip()
+    except Exception:
+        pass
+    return "codex-default"
+
+
+def is_inherit_model(model: str | None) -> bool:
+    return not model or model.strip().lower() == "inherit"
+
+
 def resolve_cached_default_model(requested_model: str, explicit_model: bool) -> tuple[str, str]:
-    """Return (effective_model, note). Uses 6h cached fallback when active ChatGPT plan gates gpt-6.3-astra."""
+    """Return (effective_model, note). Inherits Codex CLI default unless overridden."""
+    if is_inherit_model(requested_model):
+        return "inherit", f"inherits Codex default ({read_configured_codex_model()})"
     if explicit_model or requested_model != DEFAULT_MODEL:
         return requested_model, ""
     cache_file = state_cache_dir() / "tier_model.json"
@@ -100,30 +142,58 @@ def resolve_cached_default_model(requested_model: str, explicit_model: bool) -> 
         if (
             data.get("auth_mtime") == auth_file_mtime()
             and time.time() - float(data.get("ts", 0)) < TIER_CACHE_TTL_SECONDS
+            and data.get("requested_model") == requested_model
             and data.get("resolved_model")
         ):
             resolved = str(data["resolved_model"])
-            return resolved, f"auto-fallback from {DEFAULT_MODEL} (ChatGPT tier cache, rechecks every 6h)"
+            return resolved, f"auto-fallback from {requested_model} (ChatGPT tier cache, rechecks every 6h)"
     except (OSError, ValueError, json.JSONDecodeError):
         pass
     return requested_model, ""
 
 
-def record_tier_fallback(resolved_model: str) -> None:
+def record_tier_fallback(requested_model: str, resolved_model: str) -> None:
     cache_file = state_cache_dir() / "tier_model.json"
     payload = {
         "auth_mtime": auth_file_mtime(),
         "ts": time.time(),
-        "requested_model": DEFAULT_MODEL,
+        "requested_model": requested_model,
         "resolved_model": resolved_model,
     }
     cache_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
 
-def clamp_effort_for_model(model: str, effort: str) -> str:
-    if effort == "persistent" and not model.startswith("gpt-6.3"):
+def next_fallback_effort(effort: str) -> str | None:
+    if effort == "persistent":
         return "ultra"
-    return effort
+    if effort in ("ultra", "max"):
+        return "xhigh"
+    if effort == "xhigh":
+        return "high"
+    return None
+
+
+def is_unsupported_effort_error(final_msg: str, stdout_str: str, stderr_str: str, effort: str) -> bool:
+    blob = f"{final_msg}\n{stdout_str}\n{stderr_str}".lower()
+    mentions_effort = (
+        "reasoning_effort" in blob
+        or "model_reasoning_effort" in blob
+        or (effort.lower() in blob and "effort" in blob)
+    )
+    if not mentions_effort:
+        return False
+    return any(
+        phrase in blob
+        for phrase in (
+            "unsupported",
+            "not supported",
+            "invalid value",
+            "unknown variant",
+            "invalid reasoning",
+            "allowed values",
+            "expected one of",
+        )
+    )
 
 
 def subprocess_env() -> dict[str, str]:
@@ -135,13 +205,14 @@ def subprocess_env() -> dict[str, str]:
     return env
 
 
-def codex_run_options(model: str, effort: str, speed: str, sandbox: str | None = None) -> list[str]:
+def codex_run_options(model: str | None, effort: str, speed: str, sandbox: str | None = None) -> list[str]:
     options = [
         "-c", 'approval_policy="on-request"',
         "-c", 'approvals_reviewer="auto_review"',
-        "-m", model,
-        "-c", f'model_reasoning_effort="{effort}"',
     ]
+    if not is_inherit_model(model):
+        options.extend(["-m", str(model)])
+    options.extend(["-c", f'model_reasoning_effort="{effort}"'])
     if speed == "fast":
         options.extend(["-c", 'service_tier="priority"'])
     if sandbox == "workspace-write":
@@ -171,18 +242,24 @@ def validate_speed(speed: str, source: str, help_text: str) -> str:
     if speed not in VALID_SPEEDS:
         reason = f"ultrafast is disabled for {source}" if speed == "ultrafast" else f"invalid {source} '{speed}'"
         fail_usage(
-            f"{reason} (valid: {', '.join(VALID_SPEEDS)} — only free/promo Fast mode "
+            f"{reason} (valid: {', '.join(VALID_SPEEDS)} - only free/promo Fast mode "
             'service_tier="priority" is allowed, never ultrafast)',
             help_text,
         )
     return speed
 
 
+def validate_effort(effort: str, source: str, help_text: str) -> str:
+    norm = normalize_effort(effort.strip().lower())
+    if not EFFORT_SLUG_RE.match(norm):
+        fail_usage(f"invalid {source} '{effort}' (common: {', '.join(VALID_EFFORTS)})", help_text)
+    return norm
+
+
 def run_defaults(help_text: str) -> tuple[str, str]:
     validate_speed(DEFAULT_SPEED, "ASTRA_SPEED", help_text)
-    if DEFAULT_EFFORT not in VALID_EFFORTS:
-        fail_usage(f"invalid ASTRA_EFFORT '{DEFAULT_EFFORT}' (valid: {', '.join(VALID_EFFORTS)})", help_text)
-    return DEFAULT_EFFORT, DEFAULT_SPEED
+    eff = validate_effort(DEFAULT_EFFORT, "ASTRA_EFFORT", help_text)
+    return eff, DEFAULT_SPEED
 
 
 def parse_run_flag(args: list[str], i: int, help_text: str) -> str:
@@ -192,9 +269,7 @@ def parse_run_flag(args: list[str], i: int, help_text: str) -> str:
     value = args[i + 1]
     if flag == "--speed":
         return validate_speed(value.strip().lower(), flag, help_text)
-    if value not in VALID_EFFORTS:
-        fail_usage(f"invalid --effort '{value}' (valid: {', '.join(VALID_EFFORTS)})", help_text)
-    return normalize_effort(value)
+    return validate_effort(value, flag, help_text)
 
 
 def fail_runtime(msg: str, fix_cmd: str) -> None:
@@ -324,8 +399,71 @@ def detect_status(message: str, returncode: int, stderr_str: str = "") -> str:
     return "done"
 
 
-def extract_session_and_message(jsonl_stdout: str, last_msg_file: pathlib.Path) -> tuple[str, str]:
+def empty_token_usage() -> dict[str, int]:
+    return {"in": 0, "cached": 0, "out": 0, "reason": 0, "total": 0}
+
+
+def normalize_token_usage(raw: dict | None) -> dict[str, int]:
+    if not isinstance(raw, dict):
+        return empty_token_usage()
+    inp = int(raw.get("input_tokens") or raw.get("in") or 0)
+    cached = int(raw.get("cached_input_tokens") or raw.get("cached") or 0)
+    out = int(raw.get("output_tokens") or raw.get("out") or 0)
+    reason = int(raw.get("reasoning_output_tokens") or raw.get("reason") or 0)
+    total = int(raw.get("total_tokens") or raw.get("total") or (inp + out))
+    return {"in": inp, "cached": cached, "out": out, "reason": reason, "total": total}
+
+
+def read_rollout_telemetry(session_id: str) -> tuple[str, dict[str, int]]:
+    """Read authoritative resolved model and cumulative token usage from the Codex rollout log."""
+    if not session_id:
+        return "", empty_token_usage()
+    rollout = latest_rollout_file(session_id)
+    if not rollout or not rollout.is_file():
+        return "", empty_token_usage()
+    resolved_model = ""
+    usage = empty_token_usage()
+    try:
+        with open(rollout, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line or not line.startswith("{"):
+                    continue
+                try:
+                    ev = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                etype = ev.get("type")
+                payload = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
+                if etype == "turn_context":
+                    mdl = payload.get("model")
+                    if isinstance(mdl, str) and mdl.strip():
+                        resolved_model = mdl.strip()
+                elif etype == "event_msg":
+                    ptype = payload.get("type")
+                    if ptype == "thread_settings_applied":
+                        ts = payload.get("thread_settings") if isinstance(payload.get("thread_settings"), dict) else {}
+                        mdl = ts.get("model")
+                        if isinstance(mdl, str) and mdl.strip():
+                            resolved_model = mdl.strip()
+                    elif ptype == "token_count":
+                        info = payload.get("info") if isinstance(payload.get("info"), dict) else {}
+                        tu = info.get("total_token_usage")
+                        if isinstance(tu, dict):
+                            usage = normalize_token_usage(tu)
+    except OSError:
+        pass
+    return resolved_model, usage
+
+
+def extract_run_telemetry(
+    jsonl_stdout: str,
+    last_msg_file: pathlib.Path,
+    session_id_hint: str = "",
+) -> tuple[str, str, str, dict[str, int]]:
     session_id = ""
+    resolved_model = ""
+    stdout_usage = empty_token_usage()
     fallback_texts: list[str] = []
     for line in jsonl_stdout.splitlines():
         line = line.strip()
@@ -340,6 +478,24 @@ def extract_session_and_message(jsonl_stdout: str, last_msg_file: pathlib.Path) 
             if isinstance(val, str) and re.match(r"^[0-9a-fA-F-]{16,}$", val):
                 if not session_id or key in ("thread_id", "session_id"):
                     session_id = val
+        mdl = ev.get("model")
+        if isinstance(mdl, str) and mdl.strip():
+            resolved_model = mdl.strip()
+        payload = ev.get("payload")
+        if isinstance(payload, dict):
+            pmdl = payload.get("model")
+            if isinstance(pmdl, str) and pmdl.strip():
+                resolved_model = pmdl.strip()
+            ts = payload.get("thread_settings")
+            if isinstance(ts, dict) and isinstance(ts.get("model"), str) and ts["model"].strip():
+                resolved_model = ts["model"].strip()
+            info = payload.get("info")
+            if isinstance(info, dict) and isinstance(info.get("total_token_usage"), dict):
+                stdout_usage = normalize_token_usage(info["total_token_usage"])
+        if isinstance(ev.get("usage"), dict):
+            u = normalize_token_usage(ev["usage"])
+            if u["total"] > 0:
+                stdout_usage = {k: stdout_usage[k] + u[k] for k in stdout_usage}
         item = ev.get("item")
         if isinstance(item, dict):
             if item.get("type") in ("agent_message", "message", "assistant_message"):
@@ -355,11 +511,133 @@ def extract_session_and_message(jsonl_stdout: str, last_msg_file: pathlib.Path) 
         final_msg = last_msg_file.read_text(encoding="utf-8", errors="replace").strip()
     if not final_msg and fallback_texts:
         final_msg = fallback_texts[-1]
+    if not session_id and session_id_hint:
+        session_id = session_id_hint
     if not session_id:
         recent = recent_sessions(1)
         if recent:
             session_id = recent[0]["id"]
-    return session_id, final_msg
+
+    rollout_model, rollout_usage = read_rollout_telemetry(session_id)
+    if rollout_model:
+        resolved_model = rollout_model
+    final_usage = rollout_usage if rollout_usage["total"] > 0 else stdout_usage
+    return session_id, final_msg, resolved_model, final_usage
+
+
+def append_run_receipt(record: dict) -> None:
+    try:
+        ledger = state_cache_dir() / "runs.jsonl"
+        with open(ledger, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, separators=(",", ":")) + "\n")
+    except OSError:
+        pass
+
+
+def build_cold_review_prompt(scope_desc: str, intent_text: str = "", focus_text: str = "") -> str:
+    intent_block = f"Intent & Non-Negotiable Constraints:\n{intent_text}\n\n" if intent_text else ""
+    focus_block = f"Focus instructions:\n{focus_text}\n\n" if focus_text else ""
+    return (
+        "Perform a cold, evidence-grounded adversarial code review of "
+        f"{scope_desc}, reading surrounding full function/file context before flagging any delta.\n\n"
+        f"{intent_block}{focus_block}"
+        "Rules:\n"
+        "1. Report ONLY concrete S0/S1 behavioral bugs, regressions, race conditions, security/privacy leaks, or violated constraints.\n"
+        "2. Flag any unverified third-party CLI/config flags or test-example overfitting (hardcoded sample words instead of domain rules) as S1.\n"
+        "3. For every finding, include exact `file:line`, severity (`S0` or `S1`), and the concrete triggering input/state or reproducible command that breaks the code.\n"
+        "4. Omit subjective style, naming, formatting, or hypothetical future-change nitpicks.\n"
+        "5. End your review with `VERDICT: CLEAN` if zero S0/S1 defects survive verification, or `VERDICT: ISSUES_FOUND` if one or more S0/S1 defects exist."
+    )
+
+
+def is_review_clean(review_msg: str) -> bool:
+    text = (review_msg or "").strip()
+    if not text:
+        return False
+    if re.search(r"(?im)^\s*VERDICT:\s*ISSUES_FOUND\b", text):
+        return False
+    if re.search(r"(?im)^\s*VERDICT:\s*CLEAN\b", text):
+        return True
+    if re.search(r"\bS[01]\b|severity\s*:\s*s[01]", text, re.IGNORECASE):
+        return False
+    return True
+
+
+def git_has_uncommitted_changes(cwd: str) -> bool:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", cwd, "status", "--porcelain"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        return proc.returncode == 0 and bool((proc.stdout or "").strip())
+    except Exception:
+        return False
+
+
+def run_verify_cmd(verify_cmd: str, cwd: str) -> tuple[bool, int, str]:
+    try:
+        proc = subprocess.run(
+            verify_cmd,
+            shell=True,
+            cwd=cwd,
+            env=subprocess_env(),
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+        return proc.returncode == 0, proc.returncode, combined
+    except subprocess.TimeoutExpired as exc:
+        out = (exc.stdout or "") if isinstance(exc.stdout, str) else (exc.stdout or b"").decode("utf-8", errors="replace")
+        err = (exc.stderr or "") if isinstance(exc.stderr, str) else (exc.stderr or b"").decode("utf-8", errors="replace")
+        combined = f"Verification command timed out after 300s.\n{out}\n{err}".strip()
+        return False, 124, combined
+    except Exception as exc:
+        return False, 1, str(exc)
+
+
+def run_with_dynamic_fallbacks(
+    exec_fn,
+    codex_bin: str,
+    model: str,
+    explicit_model: bool,
+    effort: str,
+):
+    """Run a Codex command with runtime-only effort fallback and optional tier fallback (zero model-prefix caps)."""
+    cur_model = model
+    cur_effort = effort
+    proc, sid, fmsg, rmodel, usage = exec_fn(cur_model, cur_effort)
+
+    # Dynamic effort step-down only when the CLI rejects the requested reasoning effort at runtime.
+    for _ in range(3):
+        if proc.returncode == 0 or not is_unsupported_effort_error(fmsg, proc.stdout or "", proc.stderr or "", cur_effort):
+            break
+        nxt = next_fallback_effort(cur_effort)
+        if not nxt or nxt == cur_effort:
+            break
+        cur_effort = nxt
+        proc, sid, fmsg, rmodel, usage = exec_fn(cur_model, cur_effort)
+
+    # Dynamic tier fallback only if the CLI explicitly rejects the model on the active plan.
+    if proc.returncode != 0 and is_tier_unsupported_error(fmsg, proc.stdout or "", proc.stderr or ""):
+        bumped, _, _ = ensure_codex_fresh(codex_bin, force=True)
+        if bumped:
+            proc, sid, fmsg, rmodel, usage = exec_fn(cur_model, cur_effort)
+        if (
+            proc.returncode != 0
+            and not explicit_model
+            and FALLBACK_MODEL
+            and cur_model != FALLBACK_MODEL
+            and is_tier_unsupported_error(fmsg, proc.stdout or "", proc.stderr or "")
+        ):
+            record_tier_fallback(cur_model, FALLBACK_MODEL)
+            cur_model = FALLBACK_MODEL
+            proc, sid, fmsg, rmodel, usage = exec_fn(cur_model, cur_effort)
+
+    effective_model = rmodel or (read_configured_codex_model() if is_inherit_model(cur_model) else cur_model)
+    return proc, sid, fmsg, cur_model, effective_model, cur_effort, usage
 
 
 def load_cached_output(session_id: str) -> dict | None:
@@ -399,6 +677,8 @@ def emit_run_result(
     message: str,
     full: bool,
     stderr_tail: str = "",
+    gate_summary: str = "",
+    gate_findings: str = "",
 ) -> None:
     total_chars = len(message)
     truncated = False
@@ -415,11 +695,16 @@ def emit_run_result(
     sys.stdout.write(f"  effort: {effort}\n")
     sys.stdout.write(f"  speed: {speed}\n")
     sys.stdout.write(f"  cwd: {collapse_home(cwd)}\n")
+    if gate_summary:
+        sys.stdout.write(f"  gate: {gate_summary}\n")
     if shown:
         indented = "\n".join("    " + ln for ln in shown.splitlines())
         sys.stdout.write(f"  message: |\n{indented}\n")
     else:
         sys.stdout.write("  message: (empty response)\n")
+    if gate_findings:
+        indented_g = "\n".join("    " + ln for ln in gate_findings.splitlines())
+        sys.stdout.write(f"  gate_findings: |\n{indented_g}\n")
     if status in ("error", "quota_exhausted") and stderr_tail:
         indented_err = "\n".join("    " + ln for ln in stderr_tail.splitlines()[-12:])
         sys.stdout.write(f"  diagnostics: |\n{indented_err}\n")
@@ -430,12 +715,14 @@ def emit_run_result(
         hints.append(f"Run `astra view {target_ref} --full` to read the complete {total_chars}-char response")
     if status == "quota_exhausted":
         hints.append(
-            "STOP — do NOT switch models or code silently. Report Codex reset time + done vs. remaining tasks to the user and ask how to proceed."
+            "STOP - do NOT switch models or code silently. Report Codex reset time + done vs. remaining tasks to the user and ask how to proceed."
         )
     elif status in ("needs_input", "needs_context"):
         hints.append(f'Run `astra resume {target_ref} "<answer>"` after resolving the question')
+    elif status == "needs_attention" and mode == "task":
+        hints.append(f'Inspect `gate_findings` & `git diff`; resolve or run `astra resume {target_ref} "<fix>"`')
     elif status == "done" and mode == "task":
-        hints.append(f'Inspect `git diff` & run tests; if incomplete, run `astra resume {target_ref} "<follow-up>"`')
+        hints.append(f'Inspect `git diff` & verify live runtime; if incomplete, run `astra resume {target_ref} "<follow-up>"`')
     if hints:
         sys.stdout.write(f"help[{len(hints)}]:\n")
         for h in hints:
@@ -456,18 +743,20 @@ def defaults_help(effort: str, speed: str) -> str:
 
 
 RUN_DEFAULTS_HELP = defaults_help("xhigh", "fast")
-RUN_OPTIONS_HELP = f"""  --effort <level>                   {'|'.join(VALID_EFFORTS)} (ASTRA_EFFORT)
+RUN_OPTIONS_HELP = f"""  --effort <level>                   {'|'.join(VALID_EFFORTS)} or future slug (ASTRA_EFFORT)
   --speed <fast|inherit>             Use Fast or inherit the Codex tier (ASTRA_SPEED)"""
 
 HOME_HELP = """
 help:
-  astra task "<prompt>" [--cd <dir>] [--sandbox workspace-write|read-only] [--worktree]
+  astra task "<prompt>" [--cd <dir>] [--verify "<cmd>"] [--sandbox workspace-write|read-only] [--worktree]
   astra review ["<prompt>"] [--cd <dir>] [--uncommitted | --base <branch> | --commit <sha>]
   astra resume <session_id|--last> "<prompt>" [--cd <dir>]
   astra view <session_id|--last> [--full]
   astra watch [<session_id>] [--once]
+  astra stats [--brain <id-or-path>] [--since <24h|ISO>] [--cd <dir>]
   astra update
 run_options:
+  --model <slug|inherit>             Default: inherit (uses active Codex CLI / config.toml default model)
   --effort <level>                   Default: xhigh for task, review and resume
   --speed <fast|inherit>             Default: fast (service_tier="priority", ultrafast disabled)
 """.strip()
@@ -478,16 +767,19 @@ usage: astra task "<prompt>" [options]  (stdin is appended if piped)
 options:
   --cd <dir>                         Working directory (default: current directory)
   --skill <name-or-path>             Inject craft/design SKILL.md instruction first (repeatable)
-  --model <slug>                     Codex model slug (default: gpt-6.3-astra)
+  --verify <cmd>                     Deterministic test/build command run inside the closed-loop gate (repeatable)
+  --max-rounds <0..4>                Max internal auto-fix rounds before waking orchestrator (default: {DEFAULT_MAX_ROUNDS})
+  --no-gate                          Skip the automatic cold-review gate on workspace-write tasks
+  --model <slug|inherit>             Codex model slug (default: inherit active Codex default)
 {RUN_OPTIONS_HELP}
   --sandbox <mode>                   workspace-write|read-only (default: workspace-write)
   --worktree                         Execute inside an isolated Codex-managed Git worktree
   --image <file>                     Attach image file (repeatable)
-  --raw-prompt                       Do not prepend the orchestrator status contract
-  --full                             Print complete response without truncation
+  --raw-prompt                       Do not prepend the orchestrator status contract (disables auto-gate)
+  --full                             Print complete response without truncation (default limit: {TRUNCATE_CHARS} chars)
 examples:
   astra task "Propose 3 layout & motion directions for Podium.tsx" --skill attention-ui-architect --sandbox read-only --cd ~/project
-  astra task "Implement Option 2 in Podium.tsx and call.css" --skill design-taste-frontend --cd ~/project
+  astra task "Implement Option 2 in Podium.tsx" --skill design-taste-frontend --verify "npm run typecheck && npm test" --cd ~/project
 """.strip()
 
 REVIEW_HELP = f"""
@@ -499,9 +791,9 @@ options:
   --uncommitted                      Review staged, unstaged, and untracked changes
   --base <branch>                    Review changes against base branch (e.g. main)
   --commit <sha>                     Review changes introduced by a specific commit
-  --model <slug>                     Codex model slug (default: gpt-6.3-astra)
+  --model <slug|inherit>             Codex model slug (default: inherit active Codex default)
 {RUN_OPTIONS_HELP}
-  --full                             Print complete review output without truncation
+  --full                             Print complete review output without truncation (default limit: {TRUNCATE_CHARS} chars)
 examples:
   astra review --uncommitted --intent "Remove THE GLASS viewport; keep HOUSE PLAN modal intact" --cd ~/project
   astra review "Focus on race conditions and SQL LIMIT filtering" --base main
@@ -512,12 +804,12 @@ usage: astra resume <session_id|--last> "<prompt>" [options]
 {RUN_DEFAULTS_HELP}
 options:
   --cd <dir>                         Working directory (default: current directory)
-  --model <slug>                     Codex model slug (default: gpt-6.3-astra)
+  --model <slug|inherit>             Codex model slug (default: inherit active Codex default)
   --sandbox <mode>                   workspace-write | read-only (default: saved session mode or workspace-write)
 {RUN_OPTIONS_HELP}
   --image <file>                     Attach image file (repeatable)
   --raw-prompt                       Do not append the orchestrator status reminder
-  --full                             Print complete response without truncation
+  --full                             Print complete response without truncation (default limit: {TRUNCATE_CHARS} chars)
 examples:
   astra resume 019b2f4a-1234-7000-8000-abcdef123456 "User picked Option A: 0 candles burned."
   astra resume --last "Mirror the same check in revealSession at line 1220."
@@ -531,13 +823,25 @@ examples:
   astra view --last --full
 """.strip()
 
+STATS_HELP = """
+usage: astra stats [options]
+options:
+  --brain <id-or-path>               Antigravity conversation ID or transcript.jsonl path (repeatable)
+  --since <24h|7d|30m|ISO>           Filter runs and orchestrator steps since this cutoff
+  --cd <dir>                         Filter Codex gate receipts to this repository path
+examples:
+  astra stats
+  astra stats --since 24h
+  astra stats --brain <conversation-id>
+""".strip()
+
 
 def cmd_home() -> None:
     effort, speed = run_defaults(HOME_HELP)
     exe = collapse_home(str(pathlib.Path(__file__).resolve()))
     codex_bin = find_codex()
     sys.stdout.write(f"bin: {exe}\n")
-    sys.stdout.write("description: Orchestrate OpenAI Codex (gpt-6.3-astra) coding tasks, cold reviews, and resumable threads\n")
+    sys.stdout.write("description: Model-agnostic orchestrator for OpenAI Codex coding tasks, closed-loop gates, cold reviews, and telemetry\n")
     sys.stdout.write(defaults_help(effort, speed) + "\n")
     if not codex_bin:
         sys.stdout.write("codex_cli: missing\n")
@@ -566,10 +870,11 @@ def cmd_home() -> None:
         sys.stdout.write("help[1]:\n  Run `codex login` (or `codex login --device-auth` on remote hosts) to authenticate ChatGPT\n")
     else:
         sys.stdout.write(
-            "help[3]:\n"
-            '  Run `astra task "<spec>" --cd <repo>` to delegate a surgical coding slice to gpt-6.3-astra\n'
-            "  Run `astra review --uncommitted --cd <repo>` for a cold adversarial diff audit\n"
-            '  Run `astra resume <session_id> "<answer>"` to continue an existing Astra thread\n'
+            "help[4]:\n"
+            '  Run `astra task "<spec>" --verify "<test-cmd>" --cd <repo>` to delegate with closed-loop verify + cold review\n'
+            "  Run `astra review --uncommitted --cd <repo>` for a standalone cold adversarial diff audit\n"
+            '  Run `astra resume <session_id> "<answer>"` to continue an existing thread\n'
+            "  Run `astra stats` to inspect gate self-heal rate and orchestrator token efficiency\n"
         )
 
 
@@ -585,7 +890,10 @@ def parse_and_run_task(args: list[str]) -> None:
     sandbox = "workspace-write"
     worktree = False
     raw_prompt = False
+    no_gate = False
+    max_rounds = DEFAULT_MAX_ROUNDS
     full = False
+    verify_cmds: list[str] = []
     images: list[str] = []
     skills: list[str] = []
     positionals: list[str] = []
@@ -603,11 +911,32 @@ def parse_and_run_task(args: list[str]) -> None:
                 fail_usage("--skill requires a skill name or path to SKILL.md", TASK_HELP)
             skills.append(args[i + 1].strip())
             i += 2
+        elif a == "--verify":
+            if i + 1 >= len(args):
+                fail_usage("--verify requires a shell command string", TASK_HELP)
+            cmd_str = args[i + 1].strip()
+            if not cmd_str:
+                fail_usage("--verify command cannot be empty", TASK_HELP)
+            verify_cmds.append(cmd_str)
+            i += 2
+        elif a == "--max-rounds":
+            if i + 1 >= len(args):
+                fail_usage("--max-rounds requires an integer between 0 and 4", TASK_HELP)
+            try:
+                max_rounds = int(args[i + 1])
+            except ValueError:
+                fail_usage(f"invalid --max-rounds '{args[i + 1]}' (expected integer 0..4)", TASK_HELP)
+            if max_rounds < 0 or max_rounds > 4:
+                fail_usage(f"invalid --max-rounds '{max_rounds}' (valid range: 0..4)", TASK_HELP)
+            i += 2
+        elif a == "--no-gate":
+            no_gate = True
+            i += 1
         elif a == "--model":
             if i + 1 >= len(args):
                 fail_usage("--model requires a model slug", TASK_HELP)
-            model = args[i + 1]
-            explicit_model = True
+            model = args[i + 1].strip()
+            explicit_model = not is_inherit_model(model)
             i += 2
         elif a == "--effort":
             effort = parse_run_flag(args, i, TASK_HELP)
@@ -693,17 +1022,18 @@ def parse_and_run_task(args: list[str]) -> None:
         )
         combined_prompt = f"{skill_lines}\n\n{combined_prompt}"
 
+    verify_cmd = " && ".join(verify_cmds)
     model, _ = resolve_cached_default_model(model, explicit_model)
+    started_mono = time.monotonic()
 
     with tempfile.TemporaryDirectory(prefix="astra-") as tmpdir:
         last_file = pathlib.Path(tmpdir) / "last_message.txt"
 
-        def exec_once(target_model: str) -> tuple[subprocess.CompletedProcess, str, str, str]:
-            eff = clamp_effort_for_model(target_model, effort)
+        def exec_builder_once(target_model: str, target_effort: str):
             prompt = combined_prompt
             if not raw_prompt:
                 contract = ORCHESTRATION_CONTRACT
-                if eff == "persistent":
+                if target_effort == "persistent":
                     contract += f"\n\n{PERSISTENT_CONTRACT}"
                 prompt = f"{contract}\n\n[TASK]\n{combined_prompt}"
             if last_file.exists():
@@ -711,7 +1041,7 @@ def parse_and_run_task(args: list[str]) -> None:
             cmd = [
                 codex_bin,
                 "exec",
-                *codex_run_options(target_model, eff, speed, sandbox),
+                *codex_run_options(target_model, target_effort, speed, sandbox),
                 "-s",
                 sandbox,
                 "--trust",
@@ -726,49 +1056,279 @@ def parse_and_run_task(args: list[str]) -> None:
                 cmd.extend(["-i", img])
             cmd.append("-")
             p = subprocess.run(cmd, input=prompt, cwd=cwd, env=subprocess_env(), capture_output=True, text=True)
-            sid, fmsg = extract_session_and_message(p.stdout or "", last_file)
-            return p, sid, fmsg, eff
+            sid, fmsg, rmodel, usage = extract_run_telemetry(p.stdout or "", last_file)
+            return p, sid, fmsg, rmodel, usage
 
-        proc, session_id, final_msg, used_effort = exec_once(model)
-        if proc.returncode != 0 and is_tier_unsupported_error(final_msg, proc.stdout or "", proc.stderr or ""):
-            bumped, _, _ = ensure_codex_fresh(codex_bin, force=True)
-            if bumped:
-                proc, session_id, final_msg, used_effort = exec_once(model)
-            if (
-                proc.returncode != 0
-                and not explicit_model
-                and model != FALLBACK_MODEL
-                and is_tier_unsupported_error(final_msg, proc.stdout or "", proc.stderr or "")
-            ):
-                record_tier_fallback(FALLBACK_MODEL)
-                model = FALLBACK_MODEL
-                proc, session_id, final_msg, used_effort = exec_once(model)
+        def exec_builder_resume(builder_sid: str, fix_prompt: str, target_model: str, target_effort: str):
+            if last_file.exists():
+                last_file.unlink()
+            cmd = [
+                codex_bin,
+                "exec",
+                "resume",
+                *codex_run_options(target_model, target_effort, speed, sandbox),
+                "--trust",
+                "--skip-git-repo-check",
+                "--json",
+                "-o",
+                str(last_file),
+                builder_sid if builder_sid else "--last",
+                "-",
+            ]
+            p = subprocess.run(cmd, input=fix_prompt, cwd=cwd, env=subprocess_env(), capture_output=True, text=True)
+            sid, fmsg, rmodel, usage = extract_run_telemetry(p.stdout or "", last_file, session_id_hint=builder_sid)
+            return p, sid, fmsg, rmodel, usage
 
+        def exec_internal_review(target_model: str, target_effort: str):
+            if last_file.exists():
+                last_file.unlink()
+            review_prompt = build_cold_review_prompt(
+                "staged, unstaged, and untracked changes (`git status` / `git diff`)",
+                intent_text=combined_prompt[:2000],
+            )
+            cmd = [
+                codex_bin,
+                "exec",
+                *codex_run_options(target_model, target_effort, speed, "read-only"),
+                "-s",
+                "read-only",
+                "--trust",
+                "--skip-git-repo-check",
+                "--json",
+                "-o",
+                str(last_file),
+                "-",
+            ]
+            p = subprocess.run(cmd, input=review_prompt, cwd=cwd, env=subprocess_env(), capture_output=True, text=True)
+            sid, fmsg, rmodel, usage = extract_run_telemetry(p.stdout or "", last_file)
+            return p, sid, fmsg, rmodel, usage
+
+        session_usages: dict[str, dict[str, int]] = {}
+
+        def record_usage(sid_key: str, usage: dict[str, int], *, cumulative: bool) -> None:
+            if not usage or usage.get("total", 0) <= 0:
+                return
+            prev = session_usages.get(sid_key)
+            if prev is None:
+                session_usages[sid_key] = dict(usage)
+            elif cumulative:
+                # Rollout logs report cumulative usage for a resumed session; stdout-only stubs may emit per-turn deltas.
+                if usage["total"] >= prev["total"] and latest_rollout_file(sid_key) is not None:
+                    session_usages[sid_key] = dict(usage)
+                else:
+                    session_usages[sid_key] = {k: prev[k] + usage[k] for k in prev}
+            else:
+                session_usages[sid_key] = dict(usage)
+
+        proc, session_id, final_msg, active_model_arg, effective_model, used_effort, usage = run_with_dynamic_fallbacks(
+            exec_builder_once, codex_bin, model, explicit_model, effort
+        )
+        record_usage(session_id or "builder-0", usage, cumulative=True)
         status = detect_status(final_msg, proc.returncode, proc.stderr or "")
+        stderr_tail = (proc.stderr or "").strip()
+
+        verify_enabled = bool(verify_cmd) and sandbox == "workspace-write" and not worktree
+        review_gate_enabled = (
+            sandbox == "workspace-write"
+            and not no_gate
+            and not raw_prompt
+            and not worktree
+        )
+        gate_enabled = verify_enabled or review_gate_enabled
+        rounds_used = 0
+        v1_verify_passed: bool | None = None
+        final_verify_passed: bool | None = None
+        v1_review_clean: bool | None = None
+        final_review_clean: bool | None = None
+        gate_state = "skipped"
+        gate_findings = ""
+        review_runs = 0
+
+        if gate_enabled and status == "done":
+            while True:
+                if verify_enabled:
+                    v_ok, v_rc, v_out = run_verify_cmd(verify_cmd, cwd)
+                    if v1_verify_passed is None:
+                        v1_verify_passed = v_ok
+                    final_verify_passed = v_ok
+                    if not v_ok:
+                        tail = v_out.strip()[-4000:]
+                        if rounds_used >= max_rounds:
+                            gate_state = "verify_failed"
+                            gate_findings = f"Verification command failed (exit {v_rc}): {verify_cmd}\n{tail[-2500:]}"
+                            status = "needs_attention"
+                            break
+                        rounds_used += 1
+                        fix_prompt = (
+                            f"Verification command failed (exit {v_rc}): {verify_cmd}\n"
+                            "Fix the root cause in scope without weakening tests or making drive-by edits, "
+                            "re-run verification, and begin your reply with DONE:.\n\n"
+                            f"{tail}"
+                        )
+                        r_proc, r_sid, r_msg, active_model_arg, r_eff_model, used_effort, r_usage = run_with_dynamic_fallbacks(
+                            lambda tm, te: exec_builder_resume(session_id, fix_prompt, tm, te),
+                            codex_bin,
+                            active_model_arg,
+                            explicit_model,
+                            used_effort,
+                        )
+                        if r_sid and not session_id:
+                            session_id = r_sid
+                        if r_eff_model:
+                            effective_model = r_eff_model
+                        record_usage(session_id or f"builder-{rounds_used}", r_usage, cumulative=True)
+                        if r_msg:
+                            final_msg = r_msg
+                        stderr_tail = (r_proc.stderr or "").strip() or stderr_tail
+                        status = detect_status(final_msg, r_proc.returncode, r_proc.stderr or "")
+                        if status != "done":
+                            gate_state = f"builder_{status}"
+                            break
+                        continue
+
+                if review_gate_enabled:
+                    if not git_has_uncommitted_changes(cwd):
+                        gate_state = "clean_no_diff" if review_runs == 0 else "clean"
+                        break
+                    review_runs += 1
+                    rev_proc, rev_sid, rev_msg, _, _, _, rev_usage = run_with_dynamic_fallbacks(
+                        exec_internal_review,
+                        codex_bin,
+                        active_model_arg,
+                        explicit_model,
+                        used_effort,
+                    )
+                    record_usage(rev_sid or f"review-{review_runs}", rev_usage, cumulative=False)
+                    if rev_proc.returncode != 0 and is_quota_exhausted_error(rev_msg, rev_proc.stderr or ""):
+                        status = "quota_exhausted"
+                        gate_state = "quota_exhausted"
+                        final_msg = rev_msg or (rev_proc.stderr or "").strip()
+                        stderr_tail = (rev_proc.stderr or "").strip()
+                        break
+                    if rev_proc.returncode != 0 and not rev_msg:
+                        gate_state = "review_error"
+                        gate_findings = (rev_proc.stderr or "Cold review failed with empty output").strip()[-2500:]
+                        status = "needs_attention"
+                        break
+                    clean = is_review_clean(rev_msg)
+                    if v1_review_clean is None:
+                        v1_review_clean = clean
+                    final_review_clean = clean
+                    if clean:
+                        gate_state = "clean"
+                        break
+                    if rounds_used >= max_rounds:
+                        gate_state = "issues_remaining"
+                        gate_findings = rev_msg.strip()[:4000]
+                        status = "needs_attention"
+                        break
+                    rounds_used += 1
+                    fix_prompt = (
+                        "A cold adversarial review found S0/S1 issues in your uncommitted diff. "
+                        "Verify each finding against full file context (fix real bugs and add/update regression tests; "
+                        "push back briefly if a finding is false), ensure verification passes, and begin your reply with DONE:.\n\n"
+                        f"{rev_msg}"
+                    )
+                    r_proc, r_sid, r_msg, active_model_arg, r_eff_model, used_effort, r_usage = run_with_dynamic_fallbacks(
+                        lambda tm, te: exec_builder_resume(session_id, fix_prompt, tm, te),
+                        codex_bin,
+                        active_model_arg,
+                        explicit_model,
+                        used_effort,
+                    )
+                    if r_sid and not session_id:
+                        session_id = r_sid
+                    if r_eff_model:
+                        effective_model = r_eff_model
+                    record_usage(session_id or f"builder-{rounds_used}", r_usage, cumulative=True)
+                    if r_msg:
+                        final_msg = r_msg
+                    stderr_tail = (r_proc.stderr or "").strip() or stderr_tail
+                    status = detect_status(final_msg, r_proc.returncode, r_proc.stderr or "")
+                    if status != "done":
+                        gate_state = f"builder_{status}"
+                        break
+                    continue
+
+                gate_state = "clean"
+                break
+
+        self_healed = bool(rounds_used > 0 and gate_state in ("clean", "clean_no_diff") and status == "done")
+        gate_summary = ""
+        if gate_enabled and gate_state != "skipped":
+            v_lbl = "pass" if final_verify_passed is True else ("fail" if final_verify_passed is False else "skipped")
+            if final_review_clean is True:
+                r_lbl = "clean"
+            elif final_review_clean is False:
+                r_lbl = "issues"
+            elif gate_state == "clean_no_diff":
+                r_lbl = "skipped_clean_tree"
+            elif gate_state == "review_error":
+                r_lbl = "error"
+            else:
+                r_lbl = "skipped"
+            gate_summary = (
+                f"{gate_state} (rounds={rounds_used}, self_healed={str(self_healed).lower()}, "
+                f"verify={v_lbl}, cold_review={r_lbl})"
+            )
+
+        total_tokens = empty_token_usage()
+        for u in session_usages.values():
+            for k in total_tokens:
+                total_tokens[k] += u.get(k, 0)
+
         payload = {
             "mode": "task",
             "status": status,
             "session_id": session_id,
-            "model": model,
+            "model": effective_model,
             "effort": used_effort,
             "speed": speed,
             "sandbox": sandbox,
             "cwd": cwd,
+            "gate": gate_summary,
+            "gate_findings": gate_findings,
             "message": final_msg,
             "returncode": proc.returncode,
         }
         save_cached_output(session_id or "last", payload)
+        append_run_receipt(
+            {
+                "ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "mode": "task",
+                "session_id": session_id,
+                "cwd": collapse_home(cwd),
+                "model": effective_model,
+                "effort": used_effort,
+                "speed": speed,
+                "sandbox": sandbox,
+                "status": status,
+                "gate_enabled": gate_enabled,
+                "gate_state": gate_state,
+                "verify_cmd_set": bool(verify_cmd),
+                "rounds_used": rounds_used,
+                "v1_verify_passed": v1_verify_passed,
+                "v1_review_clean": v1_review_clean,
+                "final_verify_passed": final_verify_passed,
+                "final_review_clean": final_review_clean,
+                "self_healed": self_healed,
+                "duration_s": round(time.monotonic() - started_mono, 1),
+                "codex_tokens": total_tokens,
+            }
+        )
         emit_run_result(
             mode="task",
             session_id=session_id,
             status=status,
-            model=model,
+            model=effective_model,
             effort=used_effort,
             speed=speed,
             cwd=cwd,
             message=final_msg,
             full=full,
-            stderr_tail=(proc.stderr or "").strip(),
+            stderr_tail=stderr_tail,
+            gate_summary=gate_summary,
+            gate_findings=gate_findings,
         )
         if status in ("error", "quota_exhausted"):
             sys.exit(1)
@@ -806,8 +1366,8 @@ def run_review(args: list[str]) -> None:
         elif a == "--model":
             if i + 1 >= len(args):
                 fail_usage("--model requires a model slug", REVIEW_HELP)
-            model = args[i + 1]
-            explicit_model = True
+            model = args[i + 1].strip()
+            explicit_model = not is_inherit_model(model)
             i += 2
         elif a == "--effort":
             effort = parse_run_flag(args, i, REVIEW_HELP)
@@ -856,12 +1416,12 @@ def run_review(args: list[str]) -> None:
 
     prompt_text = " ".join(positionals).strip()
     model, _ = resolve_cached_default_model(model, explicit_model)
+    started_mono = time.monotonic()
 
     with tempfile.TemporaryDirectory(prefix="astra-rev-") as tmpdir:
         last_file = pathlib.Path(tmpdir) / "last_message.txt"
 
-        def exec_review_once(target_model: str) -> tuple[subprocess.CompletedProcess, str, str, str]:
-            eff = clamp_effort_for_model(target_model, effort)
+        def exec_review_once(target_model: str, target_effort: str):
             if last_file.exists():
                 last_file.unlink()
             if prompt_text or intent_text:
@@ -870,25 +1430,15 @@ def run_review(args: list[str]) -> None:
                     if uncommitted
                     else (f"changes against base branch `{base_branch}` (`git diff {base_branch}...HEAD`)" if base_branch else f"commit `{commit_sha}` (`git show {commit_sha}`)")
                 )
-                intent_block = f"Intent & Non-Negotiable Constraints: {intent_text}\n" if intent_text else ""
-                focus_block = f"Focus instructions: {prompt_text}\n" if prompt_text else ""
-                review_prompt = (
-                    "Perform a cold, evidence-grounded adversarial code review of "
-                    f"{scope_desc}, reading surrounding full function/file context before flagging any delta.\n"
-                    f"{intent_block}{focus_block}"
-                    "Rules:\n"
-                    "1. Report ONLY concrete S0/S1 behavioral bugs, regressions, race conditions, security/privacy leaks, or violated constraints.\n"
-                    "2. For every finding, include exact `file:line`, severity (`S0` or `S1`), and the concrete triggering input/state or reproducible command that breaks the code.\n"
-                    "3. Omit subjective style, naming, formatting, or hypothetical future-change nitpicks.\n"
-                    "4. If no S0/S1 defect survives verification against full file context, output `VERDICT: CLEAN`."
-                )
+                review_prompt = build_cold_review_prompt(scope_desc, intent_text=intent_text, focus_text=prompt_text)
                 cmd = [
                     codex_bin,
                     "exec",
-                    *codex_run_options(target_model, eff, speed, "read-only"),
+                    *codex_run_options(target_model, target_effort, speed, "read-only"),
                     "-s",
                     "read-only",
                     "--trust",
+                    "--skip-git-repo-check",
                     "--json",
                     "-o",
                     str(last_file),
@@ -900,7 +1450,7 @@ def run_review(args: list[str]) -> None:
                     codex_bin,
                     "exec",
                     "review",
-                    *codex_run_options(target_model, eff, speed, "read-only"),
+                    *codex_run_options(target_model, target_effort, speed, "read-only"),
                     "--trust",
                     "--json",
                     "-o",
@@ -912,26 +1462,13 @@ def run_review(args: list[str]) -> None:
                     cmd.extend(["--base", base_branch])
                 elif commit_sha:
                     cmd.extend(["--commit", commit_sha])
-                if prompt_text:
-                    cmd.append(prompt_text)
                 p = subprocess.run(cmd, cwd=cwd, env=subprocess_env(), capture_output=True, text=True)
-            sid, fmsg = extract_session_and_message(p.stdout or "", last_file)
-            return p, sid, fmsg, eff
+            sid, fmsg, rmodel, usage = extract_run_telemetry(p.stdout or "", last_file)
+            return p, sid, fmsg, rmodel, usage
 
-        proc, session_id, final_msg, used_effort = exec_review_once(model)
-        if proc.returncode != 0 and is_tier_unsupported_error(final_msg, proc.stdout or "", proc.stderr or ""):
-            bumped, _, _ = ensure_codex_fresh(codex_bin, force=True)
-            if bumped:
-                proc, session_id, final_msg, used_effort = exec_review_once(model)
-            if (
-                proc.returncode != 0
-                and not explicit_model
-                and model != FALLBACK_MODEL
-                and is_tier_unsupported_error(final_msg, proc.stdout or "", proc.stderr or "")
-            ):
-                record_tier_fallback(FALLBACK_MODEL)
-                model = FALLBACK_MODEL
-                proc, session_id, final_msg, used_effort = exec_review_once(model)
+        proc, session_id, final_msg, _, effective_model, used_effort, usage = run_with_dynamic_fallbacks(
+            exec_review_once, codex_bin, model, explicit_model, effort
+        )
 
         if proc.returncode != 0 and is_quota_exhausted_error(final_msg, proc.stderr or ""):
             status = "quota_exhausted"
@@ -941,7 +1478,7 @@ def run_review(args: list[str]) -> None:
             "mode": "review",
             "status": status,
             "session_id": session_id,
-            "model": model,
+            "model": effective_model,
             "effort": used_effort,
             "speed": speed,
             "sandbox": "read-only",
@@ -950,11 +1487,28 @@ def run_review(args: list[str]) -> None:
             "returncode": proc.returncode,
         }
         save_cached_output(session_id or "last", payload)
+        append_run_receipt(
+            {
+                "ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "mode": "review",
+                "session_id": session_id,
+                "cwd": collapse_home(cwd),
+                "model": effective_model,
+                "effort": used_effort,
+                "speed": speed,
+                "sandbox": "read-only",
+                "status": status,
+                "gate_enabled": False,
+                "final_review_clean": is_review_clean(final_msg) if status == "done" else None,
+                "duration_s": round(time.monotonic() - started_mono, 1),
+                "codex_tokens": usage,
+            }
+        )
         emit_run_result(
             mode="review",
             session_id=session_id,
             status=status,
-            model=model,
+            model=effective_model,
             effort=used_effort,
             speed=speed,
             cwd=cwd,
@@ -993,8 +1547,8 @@ def run_resume(args: list[str]) -> None:
         elif a == "--model":
             if i + 1 >= len(args):
                 fail_usage("--model requires a model slug", RESUME_HELP)
-            model = args[i + 1]
-            explicit_model = True
+            model = args[i + 1].strip()
+            explicit_model = not is_inherit_model(model)
             i += 2
         elif a == "--sandbox":
             if i + 1 >= len(args) or args[i + 1] not in VALID_SANDBOXES:
@@ -1064,19 +1618,19 @@ def run_resume(args: list[str]) -> None:
     if sandbox is None:
         saved_sb = cached.get("sandbox") if cached else None
         sandbox = saved_sb if saved_sb in VALID_SANDBOXES else "workspace-write"
+    started_mono = time.monotonic()
 
     with tempfile.TemporaryDirectory(prefix="astra-res-") as tmpdir:
         last_file = pathlib.Path(tmpdir) / "last_message.txt"
 
-        def exec_resume_once(target_model: str) -> tuple[subprocess.CompletedProcess, str, str, str]:
-            eff = clamp_effort_for_model(target_model, effort)
+        def exec_resume_once(target_model: str, target_effort: str):
             if last_file.exists():
                 last_file.unlink()
             cmd = [
                 codex_bin,
                 "exec",
                 "resume",
-                *codex_run_options(target_model, eff, speed, sandbox),
+                *codex_run_options(target_model, target_effort, speed, sandbox),
                 "--trust",
                 "--skip-git-repo-check",
                 "--json",
@@ -1091,23 +1645,12 @@ def run_resume(args: list[str]) -> None:
                 cmd.append(target_session)
             cmd.append("-")
             p = subprocess.run(cmd, input=prompt_text, cwd=cwd, env=subprocess_env(), capture_output=True, text=True)
-            sid, fmsg = extract_session_and_message(p.stdout or "", last_file)
-            return p, sid, fmsg, eff
+            sid, fmsg, rmodel, usage = extract_run_telemetry(p.stdout or "", last_file, session_id_hint=target_session)
+            return p, sid, fmsg, rmodel, usage
 
-        proc, session_id, final_msg, used_effort = exec_resume_once(model)
-        if proc.returncode != 0 and is_tier_unsupported_error(final_msg, proc.stdout or "", proc.stderr or ""):
-            bumped, _, _ = ensure_codex_fresh(codex_bin, force=True)
-            if bumped:
-                proc, session_id, final_msg, used_effort = exec_resume_once(model)
-            if (
-                proc.returncode != 0
-                and not explicit_model
-                and model != FALLBACK_MODEL
-                and is_tier_unsupported_error(final_msg, proc.stdout or "", proc.stderr or "")
-            ):
-                record_tier_fallback(FALLBACK_MODEL)
-                model = FALLBACK_MODEL
-                proc, session_id, final_msg, used_effort = exec_resume_once(model)
+        proc, session_id, final_msg, _, effective_model, used_effort, usage = run_with_dynamic_fallbacks(
+            exec_resume_once, codex_bin, model, explicit_model, effort
+        )
 
         effective_id = session_id or target_session
         status = detect_status(final_msg, proc.returncode, proc.stderr or "")
@@ -1115,7 +1658,7 @@ def run_resume(args: list[str]) -> None:
             "mode": "resume",
             "status": status,
             "session_id": effective_id,
-            "model": model,
+            "model": effective_model,
             "effort": used_effort,
             "speed": speed,
             "sandbox": sandbox,
@@ -1124,11 +1667,27 @@ def run_resume(args: list[str]) -> None:
             "returncode": proc.returncode,
         }
         save_cached_output(effective_id or "last", payload)
+        append_run_receipt(
+            {
+                "ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "mode": "resume",
+                "session_id": effective_id,
+                "cwd": collapse_home(cwd),
+                "model": effective_model,
+                "effort": used_effort,
+                "speed": speed,
+                "sandbox": sandbox,
+                "status": status,
+                "gate_enabled": False,
+                "duration_s": round(time.monotonic() - started_mono, 1),
+                "codex_tokens": usage,
+            }
+        )
         emit_run_result(
             mode="resume",
             session_id=effective_id,
             status=status,
-            model=model,
+            model=effective_model,
             effort=used_effort,
             speed=speed,
             cwd=cwd,
@@ -1182,6 +1741,8 @@ def run_view(args: list[str]) -> None:
         cwd=data.get("cwd", os.getcwd()),
         message=data.get("message", ""),
         full=full,
+        gate_summary=data.get("gate", ""),
+        gate_findings=data.get("gate_findings", ""),
     )
 
 
@@ -1387,6 +1948,313 @@ def run_update(args: list[str]) -> None:
     sys.stdout.write(f"codex_update:\n  state: {state}\n  before: {before_v}\n  current: {after_v}\n")
 
 
+def parse_since_cutoff(since_str: str) -> datetime.datetime:
+    s = since_str.strip()
+    m = re.match(r"^(\d+)\s*([mhd])$", s, re.IGNORECASE)
+    if m:
+        qty = int(m.group(1))
+        unit = m.group(2).lower()
+        delta = (
+            datetime.timedelta(minutes=qty)
+            if unit == "m"
+            else (datetime.timedelta(hours=qty) if unit == "h" else datetime.timedelta(days=qty))
+        )
+        return datetime.datetime.now(datetime.timezone.utc) - delta
+    try:
+        iso = s.replace("Z", "+00:00")
+        dt = datetime.datetime.fromisoformat(iso)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return dt.astimezone(datetime.timezone.utc)
+    except ValueError:
+        fail_usage(f"invalid --since '{since_str}' (use e.g. 24h, 7d, 30m, or ISO timestamp)", STATS_HELP)
+        raise
+
+
+def parse_iso_utc(ts: str | None) -> datetime.datetime | None:
+    if not ts or not isinstance(ts, str):
+        return None
+    try:
+        dt = datetime.datetime.fromisoformat(ts.strip().replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return dt.astimezone(datetime.timezone.utc)
+    except ValueError:
+        return None
+
+
+def pct_str(num: int, den: int) -> str:
+    if den <= 0:
+        return "n/a"
+    return f"{(num / den) * 100:.1f}%"
+
+
+def run_stats(args: list[str]) -> None:
+    if "--help" in args or "-h" in args:
+        sys.stdout.write(STATS_HELP + "\n")
+        return
+
+    brains: list[str] = []
+    since_cutoff: datetime.datetime | None = None
+    cd_filter = ""
+
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--brain":
+            if i + 1 >= len(args):
+                fail_usage("--brain requires a conversation ID or transcript path", STATS_HELP)
+            brains.append(args[i + 1].strip())
+            i += 2
+        elif a == "--since":
+            if i + 1 >= len(args):
+                fail_usage("--since requires a duration (e.g. 24h) or ISO timestamp", STATS_HELP)
+            since_cutoff = parse_since_cutoff(args[i + 1])
+            i += 2
+        elif a == "--cd":
+            if i + 1 >= len(args):
+                fail_usage("--cd requires a directory path", STATS_HELP)
+            cd_filter = collapse_home(os.path.abspath(os.path.expanduser(args[i + 1])))
+            i += 2
+        elif a.startswith("-"):
+            fail_usage(f"unknown flag {a} for `stats`", STATS_HELP)
+        else:
+            fail_usage(f"unexpected argument '{a}' for `stats`", STATS_HELP)
+
+    # 1. Read Codex gate receipts from runs.jsonl (model-agnostic)
+    ledger = state_cache_dir() / "runs.jsonl"
+    receipts: list[dict] = []
+    if ledger.is_file():
+        try:
+            for line in ledger.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if since_cutoff is not None:
+                    dt = parse_iso_utc(rec.get("ts"))
+                    if dt is not None and dt < since_cutoff:
+                        continue
+                if cd_filter:
+                    rec_cwd = str(rec.get("cwd") or "")
+                    if rec_cwd != cd_filter and not rec_cwd.startswith(cd_filter + os.sep):
+                        continue
+                receipts.append(rec)
+        except OSError:
+            pass
+
+    gated = [
+        r
+        for r in receipts
+        if r.get("mode") == "task"
+        and r.get("gate_enabled")
+        and r.get("gate_state") not in (None, "skipped")
+    ]
+    early_exits = sum(
+        1
+        for r in receipts
+        if r.get("mode") == "task"
+        and r.get("gate_enabled")
+        and r.get("gate_state") in (None, "skipped")
+    )
+    first_wakeup_clean = sum(
+        1
+        for r in gated
+        if r.get("status") == "done"
+        and r.get("final_verify_passed") is not False
+        and r.get("final_review_clean") is not False
+    )
+    v1_clean = sum(
+        1
+        for r in gated
+        if r.get("rounds_used", 0) == 0
+        and r.get("v1_verify_passed") is not False
+        and r.get("v1_review_clean") is not False
+        and r.get("status") == "done"
+    )
+    defective_v1 = max(0, len(gated) - v1_clean)
+    self_healed = sum(1 for r in gated if r.get("self_healed") is True)
+    avg_rounds = (sum(int(r.get("rounds_used") or 0) for r in gated) / len(gated)) if gated else 0.0
+
+    codex_models: dict[str, dict[str, int]] = {}
+    for r in receipts:
+        mdl = str(r.get("model") or "unknown")
+        u = normalize_token_usage(r.get("codex_tokens"))
+        entry = codex_models.setdefault(mdl, {"runs": 0, "uncached_in": 0, "cached_in": 0, "out": 0, "total": 0})
+        entry["runs"] += 1
+        entry["uncached_in"] += max(0, u["in"] - u["cached"])
+        entry["cached_in"] += u["cached"]
+        entry["out"] += u["out"]
+        entry["total"] += u["total"]
+
+    # 2. Read Antigravity orchestrator transcripts (model-agnostic)
+    brain_root = pathlib.Path.home() / ".gemini" / "antigravity" / "brain"
+    transcript_files: list[pathlib.Path] = []
+    if brains:
+        for b_arg in brains:
+            p = pathlib.Path(os.path.expanduser(b_arg))
+            if p.is_file():
+                transcript_files.append(p)
+            elif p.is_dir() and (p / ".system_generated" / "logs" / "transcript.jsonl").is_file():
+                transcript_files.append(p / ".system_generated" / "logs" / "transcript.jsonl")
+            else:
+                cand = brain_root / b_arg / ".system_generated" / "logs" / "transcript.jsonl"
+                if cand.is_file():
+                    transcript_files.append(cand)
+                else:
+                    fail_runtime(f"transcript not found for --brain '{b_arg}'", "Pass a valid conversation ID or path to transcript.jsonl")
+    elif brain_root.is_dir():
+        for cand in sorted(brain_root.glob("*/.system_generated/logs/transcript.jsonl")):
+            try:
+                raw_txt = cand.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if re.search(r"(?:bin/astra|\bastra\s+(?:task|resume|review|watch|view)\b)", raw_txt):
+                transcript_files.append(cand)
+
+    orch_convs = 0
+    orch_steps = 0
+    orch_uncached = 0
+    orch_cache = 0
+    orch_out = 0
+    orch_tasks = 0
+    orch_reviews = 0
+    orch_resumes = 0
+    orch_watch = 0
+    orch_view = 0
+    mid_switches = 0
+    mid_switch_uncached = 0
+    orch_models: dict[str, dict[str, int]] = {}
+
+    cmd_re = re.compile(r"(?:bin/astra|\bastra)\s+(task|review|resume|watch|view)\b")
+    for tf in transcript_files:
+        try:
+            rows = [json.loads(ln) for ln in tf.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
+        except (OSError, json.JSONDecodeError):
+            continue
+        first_astra_i: int | None = None
+        for idx, row in enumerate(rows):
+            if row.get("type") != "PLANNER_RESPONSE":
+                continue
+            for tc in row.get("tool_calls") or []:
+                if tc.get("name") == "run_command":
+                    targs = tc.get("args") or tc.get("arguments") or {}
+                    cmd = str(targs.get("CommandLine") or "")
+                    if cmd_re.search(cmd):
+                        first_astra_i = idx
+                        break
+            if first_astra_i is not None:
+                break
+        if first_astra_i is None:
+            continue
+        start_i = first_astra_i
+        while start_i > 0 and rows[start_i].get("type") != "USER_INPUT":
+            start_i -= 1
+
+        conv_had_steps = False
+        prev_model: str | None = None
+        saw_compact = False
+        for row in rows[start_i:]:
+            rtype = row.get("type")
+            if rtype == "CHECKPOINT":
+                saw_compact = True
+                continue
+            if rtype == "USER_INPUT":
+                if "/compact" in str(row.get("content") or ""):
+                    saw_compact = True
+                continue
+            if rtype != "PLANNER_RESPONSE":
+                continue
+            if since_cutoff is not None:
+                dt = parse_iso_utc(row.get("created_at"))
+                if dt is not None and dt < since_cutoff:
+                    continue
+            conv_had_steps = True
+            mdl = str(row.get("model") or "unknown")
+            inp = int(row.get("input_tokens") or 0)
+            ca = int(row.get("cache_read_tokens") or 0)
+            out = int(row.get("output_tokens") or 0)
+            orch_steps += 1
+            orch_uncached += inp
+            orch_cache += ca
+            orch_out += out
+            md = orch_models.setdefault(mdl, {"steps": 0, "uncached_in": 0, "cache_read": 0, "out": 0, "total": 0})
+            md["steps"] += 1
+            md["uncached_in"] += inp
+            md["cache_read"] += ca
+            md["out"] += out
+            md["total"] += inp + ca + out
+
+            if prev_model is not None and mdl != prev_model and ca == 0 and not saw_compact:
+                mid_switches += 1
+                mid_switch_uncached += inp
+            prev_model = mdl
+            saw_compact = False
+
+            for tc in row.get("tool_calls") or []:
+                if tc.get("name") == "run_command":
+                    targs = tc.get("args") or tc.get("arguments") or {}
+                    cmd = str(targs.get("CommandLine") or "")
+                    for sub in cmd_re.findall(cmd):
+                        if sub == "task":
+                            orch_tasks += 1
+                        elif sub == "review":
+                            orch_reviews += 1
+                        elif sub == "resume":
+                            orch_resumes += 1
+                        elif sub == "watch":
+                            orch_watch += 1
+                        elif sub == "view":
+                            orch_view += 1
+        if conv_had_steps:
+            orch_convs += 1
+
+    # 3. Emit AXI TOON output
+    sys.stdout.write("astra_stats:\n")
+    sys.stdout.write("  gate_kpis:\n")
+    if not receipts:
+        sys.stdout.write("    runs: 0 gate receipts recorded yet in ~/.codex/tmp/astra-orchestrator/runs.jsonl\n")
+    else:
+        sys.stdout.write(f"    total_runs: {len(receipts)}\n")
+        sys.stdout.write(f"    gated_tasks: {len(gated)}\n")
+        if early_exits:
+            sys.stdout.write(f"    early_exits: {early_exits} (needs_input/blocked/quota before gate)\n")
+        sys.stdout.write(f"    first_wakeup_clean: {first_wakeup_clean}/{len(gated)} ({pct_str(first_wakeup_clean, len(gated))})\n")
+        sys.stdout.write(f"    v1_clean: {v1_clean}/{len(gated)} ({pct_str(v1_clean, len(gated))})\n")
+        sys.stdout.write(f"    self_healed: {self_healed}/{defective_v1} ({pct_str(self_healed, defective_v1)})\n")
+        sys.stdout.write(f"    avg_fix_rounds: {avg_rounds:.2f}\n")
+        if codex_models:
+            sys.stdout.write(f"    codex_models[{len(codex_models)}]{{model,runs,uncached_in,cached_in,out,total}}:\n")
+            for mdl, d in sorted(codex_models.items()):
+                sys.stdout.write(f"      {mdl},{d['runs']},{d['uncached_in']},{d['cached_in']},{d['out']},{d['total']}\n")
+
+    sys.stdout.write("  orchestrator_kpis:\n")
+    if orch_convs == 0:
+        sys.stdout.write("    conversations: 0 Astra-orchestrated transcripts matched\n")
+    else:
+        new_compute = orch_uncached + orch_out
+        total_toks = orch_uncached + orch_cache + orch_out
+        new_per_task = round(new_compute / orch_tasks) if orch_tasks else 0
+        tot_per_task = round(total_toks / orch_tasks) if orch_tasks else 0
+        sys.stdout.write(f"    conversations: {orch_convs}\n")
+        sys.stdout.write(f"    steps: {orch_steps}\n")
+        sys.stdout.write(f"    astra_calls: task={orch_tasks}, review={orch_reviews}, resume={orch_resumes}\n")
+        sys.stdout.write(f"    polling_and_view_calls: {orch_watch + orch_view} (watch={orch_watch}, view={orch_view})\n")
+        sys.stdout.write(f"    new_compute_tokens: {new_compute}\n")
+        sys.stdout.write(f"    cache_read_tokens: {orch_cache}\n")
+        sys.stdout.write(f"    total_tokens: {total_toks}\n")
+        sys.stdout.write(f"    new_compute_per_task: {new_per_task}\n")
+        sys.stdout.write(f"    total_per_task: {tot_per_task}\n")
+        sys.stdout.write(f"    mid_exec_model_switches: {mid_switches} (uncached_tokens={mid_switch_uncached})\n")
+        if orch_models:
+            sys.stdout.write(f"    orchestrator_models[{len(orch_models)}]{{model,steps,uncached_in,cache_read,out,total}}:\n")
+            for mdl, d in sorted(orch_models.items()):
+                sys.stdout.write(f"      {mdl},{d['steps']},{d['uncached_in']},{d['cache_read']},{d['out']},{d['total']}\n")
+
+
 def main() -> None:
     argv = sys.argv[1:]
     if not argv:
@@ -1408,10 +2276,12 @@ def main() -> None:
         run_view(rest)
     elif sub == "watch":
         run_watch(rest)
+    elif sub == "stats":
+        run_stats(rest)
     elif sub == "update":
         run_update(rest)
     else:
-        fail_usage(f"unknown subcommand '{sub}' (valid: task, review, resume, view, watch, update)", HOME_HELP)
+        fail_usage(f"unknown subcommand '{sub}' (valid: task, review, resume, view, watch, stats, update)", HOME_HELP)
 
 
 if __name__ == "__main__":

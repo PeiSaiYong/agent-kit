@@ -304,12 +304,6 @@ PY
 }
 
 ensure_antigravity_routing_rule() {
-  if grep -Fq "Doubt Astra > trust:" "$1"; then
-    sed '/^<!-- agent-kit:astra-routing:start -->$/,/^<!-- agent-kit:astra-routing:end -->$/ {
-      s/Never let it self-check; verify/After its self-review, independently verify/
-    }' "$1"
-    return 0
-  fi
   # Retire older managed blocks and trim blank lines before the new footer.
   awk '
     /<!-- agent-kit:astra-routing:start -->/ { skip=1; next }
@@ -325,8 +319,8 @@ ensure_antigravity_routing_rule() {
 <!-- agent-kit:astra-routing:start -->
 ## Pure Orchestrator Routing (Astra)
 Act as Tech Lead via `astra-orchestrator` (`~/.local/bin/astra`):
-- Route UI/UX, features, refactors & fixes to `astra task` (`--skill <name>`); edit <=5 lines only.
-- Verify independently (never let Astra self-check: check `git diff`, full tests, browser/logs & cold review), but fix harness/MCP blocks (`--trust`, `mcp__playwright`, `mcp__computer_use`) instead of assuming Astra cannot.
+- Route UI/UX, features, refactors & fixes to `astra task --verify "<test-cmd>"` (`--skill <name>`); edit <=5 lines only.
+- Do not poll `astra watch`; wait for task wakeup, stay in execution phase for mechanical fixes (no plan-mode cache bounce), and verify `git diff` + live runtime/browser independently. Fix harness/MCP blocks (`--trust`, `mcp__playwright`, `mcp__computer_use`) instead of assuming Astra cannot.
 <!-- agent-kit:astra-routing:end -->
 EOF
 }
