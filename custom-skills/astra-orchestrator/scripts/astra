@@ -337,6 +337,7 @@ TASK_HELP = """
 usage: astra task "<prompt>" [options]  (stdin is appended if piped)
 options:
   --cd <dir>                         Working directory (default: current directory)
+  --skill <name-or-path>             Inject craft/design SKILL.md instruction first (repeatable)
   --model <slug>                     Codex model slug (default: gpt-6.3-astra)
   --effort <level>                   low|medium|high|xhigh|max|ultra|persistent (default: xhigh)
   --sandbox <mode>                   workspace-write|read-only (default: workspace-write)
@@ -345,8 +346,8 @@ options:
   --raw-prompt                       Do not prepend the orchestrator status contract
   --full                             Print complete response without truncation
 examples:
-  astra task "Fix multi-turn clue anchor matching in src/engine/scorer.ts" --cd ~/project
-  cat spec.md | astra task "Implement Part 1 from stdin spec" --worktree
+  astra task "Propose 3 layout & motion directions for Podium.tsx" --skill attention-ui-architect --sandbox read-only --cd ~/project
+  astra task "Implement Option 2 in Podium.tsx and call.css" --skill design-taste-frontend --cd ~/project
 """.strip()
 
 REVIEW_HELP = """
@@ -441,6 +442,7 @@ def parse_and_run_task(args: list[str]) -> None:
     raw_prompt = False
     full = False
     images: list[str] = []
+    skills: list[str] = []
     positionals: list[str] = []
 
     i = 0
@@ -450,6 +452,11 @@ def parse_and_run_task(args: list[str]) -> None:
             if i + 1 >= len(args):
                 fail_usage("--cd requires a directory path", TASK_HELP)
             cwd = os.path.expanduser(args[i + 1])
+            i += 2
+        elif a == "--skill":
+            if i + 1 >= len(args):
+                fail_usage("--skill requires a skill name or path to SKILL.md", TASK_HELP)
+            skills.append(args[i + 1].strip())
             i += 2
         elif a == "--model":
             if i + 1 >= len(args):
@@ -502,6 +509,28 @@ def parse_and_run_task(args: list[str]) -> None:
     if not os.path.isdir(cwd):
         fail_runtime(f"working directory does not exist: {cwd}", "Pass an existing directory to `--cd <dir>`")
 
+    resolved_skills: list[pathlib.Path] = []
+    home_p = pathlib.Path.home()
+    cwd_p = pathlib.Path(cwd).resolve()
+    for sk in skills:
+        expanded = pathlib.Path(os.path.expanduser(sk))
+        candidates = [
+            expanded if expanded.name.endswith(".md") else expanded / "SKILL.md",
+            expanded,
+            cwd_p / ".agents" / "skills" / sk / "SKILL.md",
+            cwd_p / ".agent" / "skills" / sk / "SKILL.md",
+            home_p / ".agents" / "skills" / sk / "SKILL.md",
+            home_p / ".gemini" / "config" / "skills" / sk / "SKILL.md",
+            home_p / ".codex" / "skills" / sk / "SKILL.md",
+        ]
+        hit = next((c.resolve() for c in candidates if c.is_file()), None)
+        if not hit:
+            fail_runtime(
+                f"skill '{sk}' not found in workspace .agents/skills or ~/.agents/skills",
+                "Check `ls ~/.agents/skills` or pass an explicit path to SKILL.md",
+            )
+        resolved_skills.append(hit)
+
     codex_bin = find_codex()
     if not codex_bin:
         fail_runtime("codex CLI is not installed on PATH", "Install `@openai/codex` and run `codex login`")
@@ -513,6 +542,12 @@ def parse_and_run_task(args: list[str]) -> None:
     combined_prompt = prompt_text
     if stdin_data:
         combined_prompt = f"{prompt_text}\n\n<context>\n{stdin_data}\n</context>" if prompt_text else stdin_data
+    if resolved_skills:
+        skill_lines = "\n".join(
+            f"Read {sp} before anything else and follow its craft/workflow instructions."
+            for sp in resolved_skills
+        )
+        combined_prompt = f"{skill_lines}\n\n{combined_prompt}"
     if not raw_prompt:
         combined_prompt = f"{ORCHESTRATION_CONTRACT}\n\n[TASK]\n{combined_prompt}"
 

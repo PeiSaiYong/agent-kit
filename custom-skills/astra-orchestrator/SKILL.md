@@ -1,69 +1,65 @@
 ---
 name: astra-orchestrator
 description: >-
-  Hands-free cross-model orchestration routing OpenAI Codex CLI (`gpt-6.3-astra`) from Antigravity or
-  Claude Code as an evidence-grounded adversarial diff reviewer, 2-strike bug unsticker, or surgical
-  engine coder on the user's flat ChatGPT subscription. Load automatically on 3+ file changes,
-  backend/security/state logic, 2-strike test failures, contested architecture, or explicit Astra requests.
+  Pure Orchestrator workflow delegating all UI/UX & visual design decisions, motion/CSS, feature coding,
+  refactoring, bug fixes, and adversarial diff reviews from Antigravity to OpenAI Codex CLI (`gpt-6.3-astra`)
+  on the user's flat ChatGPT subscription while Neon/Carbon manages user dialogue, browser QA, tests, and deploys.
 ---
 
-# Astra Orchestrator (`Neon / Carbon -> gpt-6.3-astra`)
+# Pure Orchestrator Mode (`Neon / Carbon = Tech Lead -> gpt-6.3-astra = Designer & Builder`)
 
-Use `~/.local/bin/astra` (or `./scripts/astra` relative to this `SKILL.md`) to orchestrate **`gpt-6.3-astra`** over the user's ChatGPT subscription (`$0` marginal API spend). `astra` auto-runs `codex update` every 12 hours, forces `approval_policy="never"` so headless calls never freeze, and defaults to `xhigh` reasoning effort so bounded tasks do not spin in multi-hour `persistent` loops.
+Use `~/.local/bin/astra` (or `./scripts/astra` relative to this `SKILL.md`) so **you (Neon / Carbon) operate strictly as the Pure Tech Lead, QA Verifier, and Release Manager**, while **`gpt-6.3-astra` executes all creative design and hands-on coding** over the user's ChatGPT subscription (`$0` marginal API spend).
 
-## 1. Hands-Free Routing Matrix (Avoid the Translation Tax)
+## 1. Pure Orchestrator Role Split
 
-Do **not** blindly offload every edit to Astra—cross-model serialization on small tasks adds 45–90s latency and drops nuanced chat context ("Translation Tax"). Route automatically by workload:
-
-- **Execute Directly Yourself (Neon / Carbon — ~80% of steps):**
-  - Whole-repo discovery, planning, user pushback, and checklist tracking.
-  - UI/UX, CSS, React layout, and live browser / Playwright visual verification.
-  - 1–2 file straightforward wiring, copy updates, and refactors.
-  - All MCP integrations, OAuth flows, GitHub pushes, and cloud deploys (Langfuse, Cloudflare, Figma, Clerk, Chrome DevTools). **Never** pass credentials or MCP tasks to Astra.
-- **Auto-Route to `gpt-6.3-astra` (~20% of steps — Highest Signal):**
-  1. **Pre-Ship Cross-Vendor Adversarial Review (Mandatory on 3+ file or backend/security/state changes):** Once your deterministic checks (`typecheck` / `test` / `build`) pass, run `astra review --uncommitted --intent "<goal & constraints>"` before declaring work complete.
-  2. **2-Strike Unstick Escalation:** If your own fix fails the same test, build, or bug reproduction **twice** in a row (before hitting the 3-strike hard stop), hand the failing slice to `astra task` for a fresh model lineage.
-  3. **Self-Contained High-Risk Logic / Engine Modules:** Dense state machines, scoring/referee engines, parser/SQL/queue scheduling invariants, or migrations with clear file boundaries and input/output tests.
-  4. **Contested Architecture / Second Opinion:** Run `astra task --sandbox read-only` to stress-test a high-stakes architecture plan for blind spots before editing code.
+1. **Astra (`gpt-6.3-astra`) = Chief Designer & Builder (~95–100% of design & implementation):**
+   - **Design & Creative Direction:** Delegate UI/UX redesign options, visual/layout decisions, motion/animation choreography, component styling, and product/gameplay mechanics proposals to `astra task` (using `--sandbox read-only` when proposing design options prior to user approval, and `workspace-write` when building).
+   - **All Feature Coding, Refactors & Bug Fixes:** Delegate frontend, backend, state, scoring, and test implementation to `astra task`.
+   - **Tiny-Tweak Escape Hatch:** Only edit a file directly yourself for trivial `<= 5`-line mechanical typo, env, or config tweaks where a 30s subprocess adds zero value.
+2. **You (Neon / Carbon) = Pure Orchestrator, Visual/Test QA & Cloud Operator (0 feature coding):**
+   - **User Dialogue & Brief Authoring:** Clarify intent with the user, read the repository map, keep the master checklist, and translate messy conversation history into crisp 4-Part Handoff Packets for Astra.
+   - **Skill Forwarding (`--skill <name>`):** Because `gpt-6.3-astra` does not auto-load `~/.agents/skills/` unless pointed to them, **always pass `--skill <skill-name>`** (repeatable) whenever a design or domain skill in `.agents/skills/` or `~/.agents/skills/` fits (e.g., `--skill attention-ui-architect`, `--skill design-taste-frontend`, `--skill emil-design-eng`, `--skill apple-design`, `--skill high-end-visual-design`, `--skill liquid-glass`).
+   - **Independent Verification & Visual Browser QA:** Never trust Astra's `"DONE:"` message blindly. Inspect `git diff`, run `typecheck`/`test`/`build`, and—for any UI/visual change—open Antigravity's browser / Playwright to take real screenshots across viewports and catch visual/layout regressions yourself.
+   - **Persistence Steering (`astra resume`):** If Astra stops at 80%, misses a user constraint, or fails a test/visual check, steer it back in via `astra resume <session_id> "<exact correction>"` until 100% verified (max 2 fix rounds before escalating to the user).
+   - **Authenticated Tools, MCPs & Deploys:** Execute `git push`, Cloudflare `wrangler deploy`, Langfuse, Clerk, Figma MCP, and OAuth actions yourself in Antigravity—never pass credentials to Astra.
 
 ## 2. The 4-Part Handoff Packet (Required on Every `astra task`)
 
-Never send vague one-liners to a stateless worker. Structure every `astra task` prompt (or piped `stdin` spec) with 4 explicit sections:
-1. **Goal:** Exact behavioral outcome required.
-2. **Context:** Exact file paths to read/modify and any failing test output or trace.
-3. **Constraints:** Non-negotiable invariants, files **not** to touch, and existing patterns to preserve.
-4. **Done When:** Exact local verification command Astra must run and pass (e.g., `npx vitest run test/scorer.test.ts`).
+Structure every `astra task` prompt (or piped `stdin` spec) with 4 explicit sections:
+1. **Goal:** Exact design proposal or behavioral/visual outcome required.
+2. **Context:** Exact files/references to read, existing design tokens/components, and any screenshots (`--image <path>`) or error traces.
+3. **Constraints:** Non-negotiable product rules, files **not** to touch (e.g., locked `.mp3`-hashed lines or shared CSS primitives), and responsive viewport targets.
+4. **Done When:** Exact deliverable or local verification command Astra must run and pass.
 
-**Isolation Rule:** Never edit overlapping files while `astra task` is running in `workspace-write` mode. Either wait for `astra task` to return or pass `--worktree`.
+**Isolation Rule:** Never edit files while `astra task` runs in `workspace-write` mode; pass `--worktree` when fanning out parallel tasks in the same repo.
 
 ## 3. Commands
 
-1. **Pre-ship evidence-only adversarial review (`read-only`, always pass `--intent`):**
+1. **Delegate UI/UX or architecture design exploration (`read-only` + `--skill`):**
    ```bash
-   ~/.local/bin/astra review --uncommitted --intent "<1-sentence user goal & non-negotiables>" --cd <repo_path>
-   ~/.local/bin/astra review "Focus on race conditions and auth boundaries" --base main --intent "<goal>" --cd <repo_path>
+   ~/.local/bin/astra task "Propose 3 distinct layout & motion options for Podium.tsx" \
+     --skill attention-ui-architect --sandbox read-only --cd <repo_path>
    ```
-   *(Passing `--intent` prevents the "Missing Context Trap" where a blind diff reviewer flags intentional design choices, and enforces S0/S1 reproducible findings only—zero style nitpicks.)*
-2. **Surgical coding slice or 2-strike bug fix (`workspace-write`):**
+2. **Delegate implementation (`workspace-write` + `--skill` + optional `--image`):**
    ```bash
-   cat <<'EOF' | ~/.local/bin/astra task --cd <repo_path>
+   cat <<'EOF' | ~/.local/bin/astra task --skill design-taste-frontend --cd <repo_path>
    Goal: ...
    Context: ...
    Constraints: ...
    Done When: ...
    EOF
    ```
-3. **Resume an in-progress pause (`NEEDS_INPUT` / `NEEDS_CONTEXT`) vs. Fresh worker:**
-   - Use `astra resume <session_id> "<answer>" --cd <repo_path>` **only** when answering a mid-task question or immediate missing seam on the same slice.
-   - Start a **fresh** `astra task` for any new ticket or next phase so stale context never pollutes the new brief.
-4. **Inspect full output or status:**
+3. **Steer or relay human answers (`astra resume`):**
+   - If `status: needs_context` returns, answer repo questions yourself via `astra resume <session_id> "<facts>" --cd <repo_path>`.
+   - If `status: needs_input` returns, ask the user in Antigravity (`ask_question` for discrete choices, plain text for open-ended feedback), then run `astra resume <session_id> "<user choice>" --cd <repo_path>`.
+   - Start a **fresh** `astra task` for unrelated new phases so old context stays clean.
+4. **Cold adversarial diff audit (`astra review --intent`):**
+   ```bash
+   ~/.local/bin/astra review --uncommitted --intent "<goal & non-negotiables>" --cd <repo_path>
+   ```
+5. **Status, full output & CLI auto-update:**
    ```bash
    ~/.local/bin/astra
    ~/.local/bin/astra view <session_id> --full
+   ~/.local/bin/astra update
    ```
-
-## 4. Verification & 2-Round Reconciliation Cap
-
-- **`git diff` + Deterministic Tests = Ground Truth:** Never trust Astra's `"DONE:"` text summary alone—always inspect `git diff --stat` / modified hunks and run the repo's test suite yourself.
-- **Reconcile Every S0/S1 Review Finding (Max 2 Rounds):** For each finding from `astra review`, verify it against the real code/tests—fix confirmed bugs (writing a regression test first when practical) and drop false positives that contradict full-file invariants. Cap fix-and-re-review loops at **2 rounds maximum** before escalating to the user.
-- **Relay `status: needs_input` / `status: needs_context`:** Answer `needs_context` repo questions yourself via `astra resume`; surface genuine `needs_input` product choices to the user in Antigravity (`ask_question` for discrete options, plain text for open-ended/yes-no), then resume Astra.

@@ -299,28 +299,39 @@ ensure_antigravity_routing_rule() {
   ag_dir="$HOME/.gemini"
   ag_md="$ag_dir/GEMINI.md"
   mkdir -p "$ag_dir"
-  if [ -f "$ag_md" ] && grep -qE "Hands-Free Astra Routing|agent-kit:astra-routing:start" "$ag_md"; then
+  if [ -f "$ag_md" ] && grep -q "Pure Orchestrator Routing (Astra)" "$ag_md"; then
     return 0
   fi
   block='<!-- agent-kit:astra-routing:start -->
-## Hands-Free Astra Routing
-Auto-route via `astra-orchestrator` (`~/.local/bin/astra`) without me asking:
-- Run UI, browser, MCP, deploy, and 1-2 file edits directly; delegate self-contained complex algorithm/state slices or any 2-strike bug/test failure to `astra task`.
-- Run `astra review --uncommitted --intent "<goal>"` before finishing 3+ file or backend/security/state work (max 2 rounds).
+## Pure Orchestrator Routing (Astra)
+Act as Pure Tech Lead via `astra-orchestrator` (`~/.local/bin/astra`) without me asking:
+- Delegate all UI/UX & visual design decisions, features, refactors, and bug fixes to `astra task` (pass `--skill <name>` when a craft skill fits); edit directly only on <=5-line typo/config tweaks.
+- Own planning, `git diff`/test/browser QA, `astra resume` steering, MCPs, and deploys.
 <!-- agent-kit:astra-routing:end -->'
-  cur_bytes=0
-  if [ -f "$ag_md" ]; then
-    cur_bytes="$(wc -c < "$ag_md" | tr -d ' ')"
+  tmp_md="$ag_md.tmp.$$"
+  if [ -f "$ag_md" ] && grep -q "agent-kit:astra-routing:start" "$ag_md"; then
+    awk '
+      /<!-- agent-kit:astra-routing:start -->/ { skip=1; next }
+      /<!-- agent-kit:astra-routing:end -->/ { skip=0; next }
+      !skip { print }
+    ' "$ag_md" > "$tmp_md"
+  elif [ -f "$ag_md" ]; then
+    cp "$ag_md" "$tmp_md"
+  else
+    : > "$tmp_md"
   fi
+  cur_bytes="$(wc -c < "$tmp_md" | tr -d ' ')"
   add_bytes="$(printf '\n%s\n' "$block" | wc -c | tr -d ' ')"
   if [ $((cur_bytes + add_bytes)) -lt 10000 ]; then
     if [ "$cur_bytes" -gt 0 ]; then
-      printf '\n%s\n' "$block" >> "$ag_md"
+      printf '\n%s\n' "$block" >> "$tmp_md"
     else
-      printf '%s\n' "$block" > "$ag_md"
+      printf '%s\n' "$block" > "$tmp_md"
     fi
-    echo "  [ok] Added Hands-Free Astra Routing rule to $ag_md"
+    mv "$tmp_md" "$ag_md"
+    echo "  [ok] Configured Pure Orchestrator Routing (Astra) in $ag_md"
   else
+    rm -f "$tmp_md"
     echo "  [skip] $ag_md is near 10 KB cap; load astra-orchestrator skill on-demand"
   fi
 }
