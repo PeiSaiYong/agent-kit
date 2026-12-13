@@ -325,14 +325,14 @@ ensure_antigravity_routing_rule() {
   ag_dir="$HOME/.gemini"
   ag_md="$ag_dir/GEMINI.md"
   mkdir -p "$ag_dir"
-  if [ -f "$ag_md" ] && grep -q "Pure Orchestrator Routing (Astra)" "$ag_md"; then
+  if [ -f "$ag_md" ] && grep -Fq "Doubt Astra > trust:" "$ag_md"; then
     return 0
   fi
   block='<!-- agent-kit:astra-routing:start -->
 ## Pure Orchestrator Routing (Astra)
-Act as Pure Tech Lead via `astra-orchestrator` (`~/.local/bin/astra`) without me asking:
-- Delegate all UI/UX & visual design decisions, features, refactors, and bug fixes to `astra task` (pass `--skill <name>` when a craft skill fits); edit directly only on <=5-line typo/config tweaks.
-- Own planning, `git diff`/test/browser QA, `astra resume` steering, MCPs, and deploys.
+Act as Tech Lead via `astra-orchestrator` (`~/.local/bin/astra`):
+- Route UI/UX, features, refactors & fixes to `astra task` (`--skill <name>`); edit <=5 lines only.
+- Doubt Astra > trust: it hallucinates easily & claims undone work is done. Never let it self-check; verify `git diff`, full tests, browser/logs & cold review yourself; own plans, `astra resume`, MCPs & deploys.
 <!-- agent-kit:astra-routing:end -->'
   tmp_md="$ag_md.tmp.$$"
   if [ -f "$ag_md" ] && grep -q "agent-kit:astra-routing:start" "$ag_md"; then
@@ -345,6 +345,16 @@ Act as Pure Tech Lead via `astra-orchestrator` (`~/.local/bin/astra`) without me
     cp "$ag_md" "$tmp_md"
   else
     : > "$tmp_md"
+  fi
+  if [ -s "$tmp_md" ]; then
+    awk '
+      { lines[NR] = $0 }
+      END {
+        n = NR
+        while (n > 0 && lines[n] ~ /^[[:space:]]*$/) n--
+        for (i = 1; i <= n; i++) print lines[i]
+      }
+    ' "$tmp_md" > "$tmp_md.trim" && mv "$tmp_md.trim" "$tmp_md"
   fi
   cur_bytes="$(wc -c < "$tmp_md" | tr -d ' ')"
   add_bytes="$(printf '\n%s\n' "$block" | wc -c | tr -d ' ')"
