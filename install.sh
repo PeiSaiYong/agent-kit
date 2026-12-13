@@ -193,6 +193,32 @@ EOF
   echo "  [ok] Added pstack-models.md pointer to $agents_md"
 }
 
+ensure_verify_problem_rule() {
+  verify_file="$1"
+  fallback="${2:-}"
+  # Claude can load a standalone rule until the user creates CLAUDE.md.
+  if [ -n "$fallback" ] && [ ! -f "$verify_file" ]; then
+    verify_file="$fallback"
+  fi
+
+  phrase='User suggestions may sometimes be incorrect'
+  rule_line=$(grep -F "$phrase" "$KIT_DIR/rules/verify-problem-first.md")
+  verify_block="<!-- agent-kit:verify-problem:start -->
+$rule_line
+<!-- agent-kit:verify-problem:end -->"
+  if [ ! -f "$verify_file" ] || ! grep -Fq "$phrase" "$verify_file"; then
+    if [ -s "$verify_file" ]; then printf '\n' >> "$verify_file"; fi
+    printf '%s\n' "$verify_block" >> "$verify_file"
+    echo "  [ok] Added problem verification rule to $verify_file"
+  fi
+
+  # Retire only an unmodified standalone copy once CLAUDE.md contains the rule.
+  if [ "$verify_file" != "$fallback" ] && [ -f "$fallback" ] &&
+     printf '%s\n' "$verify_block" | cmp -s - "$fallback"; then
+    rm "$fallback"
+  fi
+}
+
 apply_hygiene() {
   if [ "$NO_HYGIENE" -eq 1 ]; then
     return 0
@@ -338,10 +364,10 @@ Act as Pure Tech Lead via `astra-orchestrator` (`~/.local/bin/astra`) without me
 
 install_antigravity() {
   echo "==> Installing for Antigravity..."
+  dst="$HOME/.gemini/config/plugins/pstack"
   if have agy; then
     agy plugin install "$KIT_DIR"
   else
-    dst="$HOME/.gemini/config/plugins/pstack"
     rm -rf "$dst"
     mkdir -p "$dst"
     for item in plugin.json LICENSE README.md agents assets docs rules skills; do
@@ -349,7 +375,10 @@ install_antigravity() {
     done
     echo "  [ok] Installed to $dst (without agy CLI)"
   fi
-  write_model_rule "$HOME/.gemini/config/plugins/pstack/rules/pstack-models.md" antigravity
+  write_model_rule "$dst/rules/pstack-models.md" antigravity
+  if ! cmp -s "$KIT_DIR/rules/verify-problem-first.md" "$dst/rules/verify-problem-first.md"; then
+    cp "$KIT_DIR/rules/verify-problem-first.md" "$dst/rules/verify-problem-first.md"
+  fi
   if [ -d "$KIT_DIR/custom-skills" ]; then
     link_dir_entries "$KIT_DIR/custom-skills" "$HOME/.gemini/config/skills"
     echo "  [ok] Linked custom skills into $HOME/.gemini/config/skills"
@@ -376,6 +405,7 @@ install_claude() {
     echo "  [ok] Linked skills and agents into $HOME/.claude/{skills,agents}"
   fi
   write_model_rule "$HOME/.claude/rules/pstack-models.md" claude
+  ensure_verify_problem_rule "$HOME/.claude/CLAUDE.md" "$HOME/.claude/rules/verify-problem-first.md"
   if [ -d "$KIT_DIR/custom-skills" ]; then
     link_dir_entries "$KIT_DIR/custom-skills" "$HOME/.claude/skills"
     echo "  [ok] Linked custom skills into $HOME/.claude/skills"
@@ -410,6 +440,7 @@ install_codex() {
   fi
   write_model_rule "$HOME/.codex/pstack-models.md" codex
   ensure_codex_agents_ref
+  ensure_verify_problem_rule "$HOME/.codex/AGENTS.md"
 }
 
 install_cursor() {
@@ -418,6 +449,7 @@ install_cursor() {
   link_dir_entries "$KIT_DIR/agents-cursor" "$HOME/.cursor/agents"
   echo "  [ok] Linked skills into $HOME/.cursor/skills and agents into $HOME/.cursor/agents"
   write_model_rule "$HOME/.cursor/rules/pstack-models.mdc" cursor
+  sed 's/^trigger: always_on$/alwaysApply: true/' "$KIT_DIR/rules/verify-problem-first.md" > "$HOME/.cursor/rules/verify-problem-first.mdc"
   echo "  [tip] Inside Cursor IDE you can also run: /add-plugin $REPO_SLUG"
 }
 
