@@ -67,6 +67,7 @@ Or run `./install.sh --cursor` to symlink all 60 skills into `~/.cursor/skills/`
   - [`codex.md`](./docs/harness/codex.md)
   - [`generic.md`](./docs/harness/generic.md) (for remote, cloud, headless, or other agent harnesses)
 - **`rules/pstack-models.md`** - bundled model-agnostic `always_on` rule (`inherit` for every role) loaded automatically by Antigravity.
+- **`templates/shared-baseline.md`** seeds missing or empty Antigravity, Codex, and Claude Code globals. Use `--sync-baseline` to back up and replace them. All four tools link `custom-skills/monthly-performance-reports` for on-demand reporting guidance.
 - **Per-tool manifests & agents:**
   - `plugin.json` + `agents/` for Antigravity
   - `.claude-plugin/marketplace.json` + `harness/claude-code/` for Claude Code

@@ -12,6 +12,7 @@ DO_CURSOR=0
 EXPLICIT_TARGET=0
 NO_PULL=0
 RESET_MODELS=0
+SYNC_BASELINE=0
 NO_HYGIENE=0
 
 usage() {
@@ -28,6 +29,7 @@ Options:
   --codex         Install for OpenAI Codex
   --cursor        Install for Cursor
   --reset-models  Overwrite existing pstack-models rules with model-agnostic defaults
+  --sync-baseline Back up and replace selected global instructions with the shared baseline
   --no-hygiene    Skip automatic compaction/retry hygiene checks on local configs
   --no-pull       Skip git pull when $AGENT_KIT_DIR already exists
   --dir <path>    Override local checkout directory (default: ~/.agent-kit)
@@ -49,6 +51,7 @@ while [ $# -gt 0 ]; do
     --codex) DO_CODEX=1; EXPLICIT_TARGET=1 ;;
     --cursor) DO_CURSOR=1; EXPLICIT_TARGET=1 ;;
     --reset-models) RESET_MODELS=1 ;;
+    --sync-baseline) SYNC_BASELINE=1 ;;
     --no-hygiene) NO_HYGIENE=1 ;;
     --no-pull) NO_PULL=1 ;;
     --dir)
@@ -101,6 +104,13 @@ link_dir_entries() {
       echo "  [skip] $target already exists as a regular file/dir (not overwriting)"
     fi
   done
+}
+
+link_custom_skills() {
+  if [ -d "$KIT_DIR/custom-skills" ]; then
+    link_dir_entries "$KIT_DIR/custom-skills" "$1"
+    echo "  [ok] Linked custom skills into $1"
+  fi
 }
 
 write_model_rule() {
@@ -179,43 +189,40 @@ EOF
 }
 
 ensure_codex_agents_ref() {
-  agents_md="$HOME/.codex/AGENTS.md"
-  mkdir -p "$HOME/.codex"
-  if [ -f "$agents_md" ] && grep -q "pstack-models.md" "$agents_md"; then
+  if grep -Fq "pstack-models.md" "$1"; then
     return 0
   fi
-  cat >>"$agents_md" <<'EOF'
+  cat >>"$1" <<'EOF'
 
 <!-- agent-kit:pstack-models:start -->
 For pstack skills, read `~/.codex/pstack-models.md` for role model defaults (model-agnostic: inherit the active Codex session model unless overridden).
 <!-- agent-kit:pstack-models:end -->
 EOF
-  echo "  [ok] Added pstack-models.md pointer to $agents_md"
 }
 
-ensure_verify_problem_rule() {
-  verify_file="$1"
-  fallback="${2:-}"
-  # Claude can load a standalone rule until the user creates CLAUDE.md.
-  if [ -n "$fallback" ] && [ ! -f "$verify_file" ]; then
-    verify_file="$fallback"
+verify_problem_block() {
+  echo '<!-- agent-kit:verify-problem:start -->'
+  grep -F 'User suggestions may sometimes be incorrect' "$KIT_DIR/rules/verify-problem-first.md"
+  echo '<!-- agent-kit:verify-problem:end -->'
+}
+
+# Existing Codex and Claude files may predate the shared baseline.
+ensure_common_rules() {
+  if ! grep -Fq 'User suggestions may sometimes be incorrect' "$1"; then
+    printf '\n' >> "$1"
+    verify_problem_block >> "$1"
   fi
 
-  phrase='User suggestions may sometimes be incorrect'
-  rule_line=$(grep -F "$phrase" "$KIT_DIR/rules/verify-problem-first.md")
-  verify_block="<!-- agent-kit:verify-problem:start -->
-$rule_line
-<!-- agent-kit:verify-problem:end -->"
-  if [ ! -f "$verify_file" ] || ! grep -Fq "$phrase" "$verify_file"; then
-    if [ -s "$verify_file" ]; then printf '\n' >> "$verify_file"; fi
-    printf '%s\n' "$verify_block" >> "$verify_file"
-    echo "  [ok] Added problem verification rule to $verify_file"
-  fi
+  if [ "$NO_HYGIENE" -eq 0 ] &&
+     ! grep -Eq '3-strike failure limit|Failure & Retry Limit|agent-kit:hygiene:start' "$1"; then
+    cat >>"$1" <<'EOF'
 
-  # Retire only an unmodified standalone copy once CLAUDE.md contains the rule.
-  if [ "$verify_file" != "$fallback" ] && [ -f "$fallback" ] &&
-     printf '%s\n' "$verify_block" | cmp -s - "$fallback"; then
-    rm "$fallback"
+<!-- agent-kit:hygiene:start -->
+# Failure & Retry Limit
+
+If the same command or tool fails 3 times, stop immediately instead of retrying a 4th time, report the error, and ask the user how to proceed.
+<!-- agent-kit:hygiene:end -->
+EOF
   fi
 }
 
@@ -258,19 +265,6 @@ if os.environ.get("DO_CLAUDE") == "1":
         except Exception as e:
             print(f"  [warn] Could not update {cc_settings}: {e}")
 
-    cc_md = os.path.join(home, ".claude", "CLAUDE.md")
-    if os.path.isfile(cc_md):
-        text = open(cc_md, "r", encoding="utf-8").read()
-        if "Failure & Retry Limit" not in text and "agent-kit:hygiene:start" not in text:
-            with open(cc_md, "a", encoding="utf-8") as f:
-                f.write(
-                    "\n<!-- agent-kit:hygiene:start -->\n"
-                    "# Failure & Retry Limit\n\n"
-                    "If the same command or tool fails 3 times, stop immediately instead of retrying a 4th time, report the error, and ask the user how to proceed.\n"
-                    "<!-- agent-kit:hygiene:end -->\n"
-                )
-            print(f"  [ok] Added 3-strike retry rule to {cc_md}")
-
 # 2. Codex: ensure compaction limit <= 200000 and drop oversized model_context_window (>272000)
 if os.environ.get("DO_CODEX") == "1":
     codex_cfg = os.path.join(home, ".codex", "config.toml")
@@ -306,71 +300,112 @@ if os.environ.get("DO_CODEX") == "1":
         else:
             print(f"  [ok] Codex compaction config already clean")
 
-    codex_md = os.path.join(home, ".codex", "AGENTS.md")
-    if os.path.isfile(codex_md):
-        text = open(codex_md, "r", encoding="utf-8").read()
-        if "Failure & Retry Limit" not in text and "agent-kit:hygiene:start" not in text:
-            with open(codex_md, "a", encoding="utf-8") as f:
-                f.write(
-                    "\n<!-- agent-kit:hygiene:start -->\n"
-                    "# Failure & Retry Limit\n\n"
-                    "If the same command or tool fails 3 times, stop immediately instead of retrying a 4th time, report the error, and ask the user how to proceed.\n"
-                    "<!-- agent-kit:hygiene:end -->\n"
-                )
-            print(f"  [ok] Added 3-strike retry rule to {codex_md}")
 PY
 }
 
 ensure_antigravity_routing_rule() {
-  ag_dir="$HOME/.gemini"
-  ag_md="$ag_dir/GEMINI.md"
-  mkdir -p "$ag_dir"
-  if [ -f "$ag_md" ] && grep -Fq "Doubt Astra > trust:" "$ag_md"; then
+  if grep -Fq "Doubt Astra > trust:" "$1"; then
+    cat "$1"
     return 0
   fi
-  block='<!-- agent-kit:astra-routing:start -->
+  # Retire older managed blocks and trim blank lines before the new footer.
+  awk '
+    /<!-- agent-kit:astra-routing:start -->/ { skip=1; next }
+    /<!-- agent-kit:astra-routing:end -->/ { skip=0; next }
+    !skip { lines[++n] = $0 }
+    END {
+      while (n > 0 && lines[n] ~ /^[[:space:]]*$/) n--
+      for (i = 1; i <= n; i++) print lines[i]
+      if (n) print ""
+    }
+  ' "$1"
+  cat <<'EOF'
+<!-- agent-kit:astra-routing:start -->
 ## Pure Orchestrator Routing (Astra)
 Act as Tech Lead via `astra-orchestrator` (`~/.local/bin/astra`):
 - Route UI/UX, features, refactors & fixes to `astra task` (`--skill <name>`); edit <=5 lines only.
 - Doubt Astra > trust: it hallucinates easily & claims undone work is done. Never let it self-check; verify `git diff`, full tests, browser/logs & cold review yourself; own plans, `astra resume`, MCPs & deploys.
-<!-- agent-kit:astra-routing:end -->'
-  tmp_md="$ag_md.tmp.$$"
-  if [ -f "$ag_md" ] && grep -q "agent-kit:astra-routing:start" "$ag_md"; then
-    awk '
-      /<!-- agent-kit:astra-routing:start -->/ { skip=1; next }
-      /<!-- agent-kit:astra-routing:end -->/ { skip=0; next }
-      !skip { print }
-    ' "$ag_md" > "$tmp_md"
-  elif [ -f "$ag_md" ]; then
-    cp "$ag_md" "$tmp_md"
-  else
-    : > "$tmp_md"
-  fi
-  if [ -s "$tmp_md" ]; then
-    awk '
-      { lines[NR] = $0 }
-      END {
-        n = NR
-        while (n > 0 && lines[n] ~ /^[[:space:]]*$/) n--
-        for (i = 1; i <= n; i++) print lines[i]
-      }
-    ' "$tmp_md" > "$tmp_md.trim" && mv "$tmp_md.trim" "$tmp_md"
-  fi
-  cur_bytes="$(wc -c < "$tmp_md" | tr -d ' ')"
-  add_bytes="$(printf '\n%s\n' "$block" | wc -c | tr -d ' ')"
-  if [ $((cur_bytes + add_bytes)) -lt 10000 ]; then
-    if [ "$cur_bytes" -gt 0 ]; then
-      printf '\n%s\n' "$block" >> "$tmp_md"
-    else
-      printf '%s\n' "$block" > "$tmp_md"
-    fi
-    mv "$tmp_md" "$ag_md"
-    echo "  [ok] Configured Pure Orchestrator Routing (Astra) in $ag_md"
-  else
-    rm -f "$tmp_md"
-    echo "  [skip] $ag_md is near 10 KB cap; load astra-orchestrator skill on-demand"
-  fi
+<!-- agent-kit:astra-routing:end -->
+EOF
 }
+
+claude_harness_notes() {
+  # Keep nested headings and shell comments inside fenced CLI examples.
+  awk '
+    /^[[:space:]]*(```|~~~)/ {
+      marker=substr($1, 1, 3)
+      if (!fence) fence=marker
+      else if (marker == fence) fence=""
+    }
+    !fence && notes && (/^##?([[:space:]]|$)/ || /^<!-- agent-kit:.*:start -->/) { exit }
+    !fence && /^## Harness Notes \(Claude Code\)[[:space:]]*$/ { notes=1; print "" }
+    notes { print }
+  ' "$1"
+}
+
+install_global_rules() (
+  global_md="$1"
+  harness="$2"
+  umask 077
+  mkdir -p "$(dirname "$global_md")"
+  if [ -e "$global_md" ] && [ ! -f "$global_md" ]; then
+    echo "Expected a regular file at $global_md" >&2
+    exit 1
+  fi
+  if [ -L "$global_md" ] && [ -s "$global_md" ] && [ "$SYNC_BASELINE" -eq 0 ]; then
+    echo "  [keep] Preserving linked instructions at $global_md"
+    exit 0
+  fi
+  source_md="$global_md"
+  backup=""
+  if [ ! -s "$global_md" ] || [ "$SYNC_BASELINE" -eq 1 ]; then
+    source_md="$KIT_DIR/templates/shared-baseline.md"
+    if [ ! -s "$source_md" ]; then
+      echo "Missing or empty baseline: $source_md" >&2
+      exit 1
+    fi
+    if [ "$SYNC_BASELINE" -eq 1 ] && [ -f "$global_md" ]; then
+      backup="$global_md.bak-$(date +%Y%m%d-%H%M%S)"
+      # Keep both backups when two syncs run in the same second.
+      if [ -e "$backup" ]; then backup="$backup.$$"; fi
+      (set -C; cat "$global_md" > "$backup")
+      echo "  [ok] Backed up $global_md to $backup"
+    fi
+  fi
+
+  # Assemble and measure the complete file before replacing any instructions.
+  staged=$(mktemp "$global_md.tmp.XXXXXX")
+  trap 'rm -f "$staged"' EXIT
+  case "$harness" in
+    antigravity) ensure_antigravity_routing_rule "$source_md" > "$staged" ;;
+    codex|claude)
+      cat "$source_md" > "$staged"
+      ensure_common_rules "$staged"
+      if [ "$harness" = codex ]; then
+        ensure_codex_agents_ref "$staged"
+      elif [ -n "$backup" ]; then
+        claude_harness_notes "$backup" >> "$staged"
+      fi
+      ;;
+  esac
+
+  if [ "$(wc -c < "$staged")" -ge 10000 ]; then
+    echo "  [skip] Keeping $global_md unchanged. Updated instructions would reach the 10 KB cap." >&2
+    if [ "$source_md" != "$global_md" ]; then exit 1; fi
+    exit 0
+  fi
+  if ! cmp -s "$staged" "$global_md"; then
+    mv "$staged" "$global_md"
+    echo "  [ok] Updated $global_md"
+  fi
+
+  # Retire only an unmodified standalone copy once CLAUDE.md contains the rule.
+  fallback="$HOME/.claude/rules/verify-problem-first.md"
+  if [ "$harness" = claude ] && [ -f "$fallback" ] &&
+     verify_problem_block | cmp -s - "$fallback"; then
+    rm "$fallback"
+  fi
+)
 
 install_antigravity() {
   echo "==> Installing for Antigravity..."
@@ -389,11 +424,8 @@ install_antigravity() {
   if ! cmp -s "$KIT_DIR/rules/verify-problem-first.md" "$dst/rules/verify-problem-first.md"; then
     cp "$KIT_DIR/rules/verify-problem-first.md" "$dst/rules/verify-problem-first.md"
   fi
-  if [ -d "$KIT_DIR/custom-skills" ]; then
-    link_dir_entries "$KIT_DIR/custom-skills" "$HOME/.gemini/config/skills"
-    echo "  [ok] Linked custom skills into $HOME/.gemini/config/skills"
-  fi
-  ensure_antigravity_routing_rule
+  link_custom_skills "$HOME/.gemini/config/skills"
+  install_global_rules "$HOME/.gemini/GEMINI.md" antigravity
 }
 
 install_claude() {
@@ -415,11 +447,8 @@ install_claude() {
     echo "  [ok] Linked skills and agents into $HOME/.claude/{skills,agents}"
   fi
   write_model_rule "$HOME/.claude/rules/pstack-models.md" claude
-  ensure_verify_problem_rule "$HOME/.claude/CLAUDE.md" "$HOME/.claude/rules/verify-problem-first.md"
-  if [ -d "$KIT_DIR/custom-skills" ]; then
-    link_dir_entries "$KIT_DIR/custom-skills" "$HOME/.claude/skills"
-    echo "  [ok] Linked custom skills into $HOME/.claude/skills"
-  fi
+  install_global_rules "$HOME/.claude/CLAUDE.md" claude
+  link_custom_skills "$HOME/.claude/skills"
 }
 
 install_custom_bins() {
@@ -449,13 +478,14 @@ install_codex() {
     echo "  [ok] Linked 60 skills into $HOME/.codex/skills"
   fi
   write_model_rule "$HOME/.codex/pstack-models.md" codex
-  ensure_codex_agents_ref
-  ensure_verify_problem_rule "$HOME/.codex/AGENTS.md"
+  install_global_rules "$HOME/.codex/AGENTS.md" codex
+  link_custom_skills "$HOME/.codex/skills"
 }
 
 install_cursor() {
   echo "==> Installing for Cursor..."
   link_dir_entries "$KIT_DIR/skills" "$HOME/.cursor/skills"
+  link_custom_skills "$HOME/.cursor/skills"
   link_dir_entries "$KIT_DIR/agents-cursor" "$HOME/.cursor/agents"
   echo "  [ok] Linked skills into $HOME/.cursor/skills and agents into $HOME/.cursor/agents"
   write_model_rule "$HOME/.cursor/rules/pstack-models.mdc" cursor
@@ -464,6 +494,8 @@ install_cursor() {
 }
 
 sync_repo
+# Symlink targets must also resolve when --dir is relative.
+KIT_DIR=$(CDPATH='' cd "$KIT_DIR" && pwd)
 
 if [ "$EXPLICIT_TARGET" -eq 0 ]; then
   if have agy || [ -d "$HOME/.gemini/config" ]; then DO_ANTIGRAVITY=1; fi
