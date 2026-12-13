@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """AXI wrapper for orchestrating OpenAI Codex CLI (gpt-6.3-astra) from Antigravity / Claude Code."""
 
+import datetime
+import glob
 import json
 import os
 import pathlib
@@ -352,6 +354,7 @@ help:
   astra review ["<prompt>"] [--cd <dir>] [--uncommitted | --base <branch> | --commit <sha>]
   astra resume <session_id|--last> "<prompt>" [--cd <dir>] [--effort xhigh]
   astra view <session_id|--last> [--full]
+  astra watch [--once]
   astra update
 """.strip()
 
@@ -1057,6 +1060,172 @@ def run_view(args: list[str]) -> None:
     )
 
 
+def latest_rollout_file(session_filter: str = "") -> pathlib.Path | None:
+    pattern = str(pathlib.Path.home() / ".codex" / "sessions" / "*" / "*" / "*" / "*.jsonl")
+    files = glob.glob(pattern)
+    if session_filter:
+        files = [f for f in files if session_filter in os.path.basename(f)]
+    if not files:
+        return None
+    files.sort(key=lambda p: os.path.getmtime(p))
+    return pathlib.Path(files[-1])
+
+
+def format_rollout_event(raw_line: str, state: dict) -> str | None:
+    raw_line = raw_line.strip()
+    if not raw_line or not raw_line.startswith("{"):
+        return None
+    try:
+        ev = json.loads(raw_line)
+    except json.JSONDecodeError:
+        return None
+    etype = ev.get("type")
+    payload = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
+    ptype = payload.get("type")
+
+    if etype == "session_meta":
+        sid = payload.get("session_id") or payload.get("id") or ""
+        cwd = collapse_home(str(payload.get("cwd") or ""))
+        state["session_id"] = sid
+        state["cwd"] = cwd
+        return f"\n=== Astra Session {sid} | cwd: {cwd} ==="
+
+    if etype == "turn_context":
+        mdl = payload.get("model")
+        if mdl and mdl != state.get("model"):
+            state["model"] = mdl
+            return f"[model] {mdl}"
+        return None
+
+    if etype == "response_item":
+        if ptype == "message" and payload.get("role") == "assistant":
+            parts = []
+            for c in payload.get("content") or []:
+                if isinstance(c, dict) and isinstance(c.get("text"), str) and c["text"].strip():
+                    parts.append(c["text"].strip())
+            if parts:
+                text = "\n".join(parts)
+                if text != state.get("last_msg"):
+                    state["last_msg"] = text
+                    return f"\n[Astra] {text}"
+        elif ptype == "reasoning":
+            summaries = payload.get("summary") or []
+            s_parts = []
+            for s in summaries:
+                if isinstance(s, dict) and isinstance(s.get("text"), str) and s["text"].strip():
+                    s_parts.append(s["text"].strip())
+                elif isinstance(s, str) and s.strip():
+                    s_parts.append(s.strip())
+            if s_parts:
+                return f"[think] {' '.join(s_parts)}"
+        elif ptype == "custom_tool_call":
+            tname = payload.get("name") or "tool"
+            tinput = str(payload.get("input") or "").replace("\n", " ").strip()
+            if len(tinput) > 180:
+                tinput = tinput[:177] + "..."
+            return f"[tool:{tname}] {tinput}"
+        return None
+
+    if etype == "event_msg" and ptype == "token_count":
+        rl = payload.get("rate_limits") if isinstance(payload.get("rate_limits"), dict) else {}
+        prim = rl.get("primary") if isinstance(rl.get("primary"), dict) else {}
+        used_pct = prim.get("used_percent")
+        resets_at = prim.get("resets_at")
+        if isinstance(used_pct, (int, float)):
+            rem = round(max(0.0, 100.0 - float(used_pct)), 1)
+            if state.get("last_rem_pct") != rem:
+                state["last_rem_pct"] = rem
+                reset_str = ""
+                if isinstance(resets_at, (int, float)):
+                    dt = datetime.datetime.fromtimestamp(resets_at).strftime("%Y-%m-%d %H:%M")
+                    reset_str = f" | resets {dt}"
+                return f"[quota] ChatGPT Codex remaining: {rem}% ({used_pct}% used{reset_str})"
+    return None
+
+
+def run_watch(args: list[str]) -> None:
+    help_txt = (
+        "usage: astra watch [<session_id>] [--once]\n"
+        "Streams human-readable live Astra commentary, tool calls, and remaining ChatGPT quota %.\n"
+        "Press Ctrl+C to stop watching at any time (does NOT interrupt Astra)."
+    )
+    if "--help" in args or "-h" in args:
+        sys.stdout.write(help_txt + "\n")
+        return
+
+    once = False
+    session_filter = ""
+    for a in args:
+        if a == "--once":
+            once = True
+        elif a.startswith("-"):
+            fail_usage(f"unknown flag {a} for `watch`", help_txt)
+        else:
+            session_filter = a
+
+    cur_file = latest_rollout_file(session_filter)
+    if not cur_file:
+        sys.stdout.write("astra_watch: 0 Codex session logs found under ~/.codex/sessions\n")
+        return
+
+    state: dict = {}
+    if once:
+        rendered: list[str] = []
+        header_lines: list[str] = []
+        with open(cur_file, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                out = format_rollout_event(line, state)
+                if out:
+                    if out.startswith("\n=== Astra Session") or out.startswith("[model]"):
+                        header_lines.append(out)
+                    else:
+                        rendered.append(out)
+        for h in header_lines[:2]:
+            sys.stdout.write(h + "\n")
+        for r in rendered[-15:]:
+            sys.stdout.write(r + "\n")
+        return
+
+    sys.stdout.write("Watching live Astra stream (Ctrl+C exits viewer safely without stopping Astra)...\n")
+    sys.stdout.flush()
+    fh = open(cur_file, "r", encoding="utf-8", errors="replace")
+    try:
+        recent_buf: list[str] = []
+        for line in fh:
+            out = format_rollout_event(line, state)
+            if out:
+                if out.startswith("\n=== Astra Session") or out.startswith("[model]"):
+                    sys.stdout.write(out + "\n")
+                else:
+                    recent_buf.append(out)
+        for r in recent_buf[-12:]:
+            sys.stdout.write(r + "\n")
+        sys.stdout.flush()
+
+        last_switch_check = time.time()
+        while True:
+            line = fh.readline()
+            if line:
+                out = format_rollout_event(line, state)
+                if out:
+                    sys.stdout.write(out + "\n")
+                    sys.stdout.flush()
+            else:
+                time.sleep(0.4)
+                if not session_filter and time.time() - last_switch_check > 2.0:
+                    last_switch_check = time.time()
+                    newest = latest_rollout_file("")
+                    if newest and newest != cur_file:
+                        fh.close()
+                        cur_file = newest
+                        state = {}
+                        fh = open(cur_file, "r", encoding="utf-8", errors="replace")
+    except KeyboardInterrupt:
+        sys.stdout.write("\nStopped watching (Astra continues running in background).\n")
+    finally:
+        fh.close()
+
+
 def run_update(args: list[str]) -> None:
     if "--help" in args or "-h" in args:
         sys.stdout.write("usage: astra update\nRuns `codex update` non-interactively and clears stale model tier caches.\n")
@@ -1090,10 +1259,12 @@ def main() -> None:
         run_resume(rest)
     elif sub == "view":
         run_view(rest)
+    elif sub == "watch":
+        run_watch(rest)
     elif sub == "update":
         run_update(rest)
     else:
-        fail_usage(f"unknown subcommand '{sub}' (valid: task, review, resume, view, update)", HOME_HELP)
+        fail_usage(f"unknown subcommand '{sub}' (valid: task, review, resume, view, watch, update)", HOME_HELP)
 
 
 if __name__ == "__main__":
