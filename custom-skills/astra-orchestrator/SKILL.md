@@ -68,7 +68,7 @@ Structure every `astra task` prompt (or piped `stdin` spec) with 4 explicit sect
 
 `astra task`, `astra review` and `astra resume` share these defaults.
 
-- **Reasoning defaults to `ultra`** for maximum reasoning with automatic task delegation. Both `--effort ultracode` and `ASTRA_EFFORT=ultracode` select `model_reasoning_effort="ultra"`. Use `--effort persistent` only for explicitly requested multi-hour runs. Models outside the GPT-6.3 family use `ultra` for those runs.
+- **Reasoning defaults to `xhigh`** (Extra High reasoning depth). Pass `--effort ultra` (or `--effort ultracode`) for multi-agent automatic task delegation, or `--effort persistent` only for explicitly requested multi-hour runs.
 - **Speed defaults to `fast`**. Astra passes `-c 'service_tier="priority"'` for Fast mode. Use `--speed inherit` or `ASTRA_SPEED=inherit` to leave the Codex tier unchanged. Astra rejects `ultrafast` in either the flag or environment with exit code 2.
-- Run results and `astra view` show the requested speed. Check `astra watch <session_id> --once` for the applied settings, such as `[settings] model=gpt-6.3-astra | effort=ultra | speed=fast`.
+- Run results and `astra view` show the requested speed. Check `astra watch <session_id> --once` for the applied settings, such as `[settings] model=gpt-6.3-astra | effort=xhigh | speed=fast`.
 - If `astra` returns `status: quota_exhausted`, **stop immediately—never switch models or take over coding silently**. Report to the user: (1) the ChatGPT Codex usage-limit / reset time, (2) what slices are already completed vs. remaining, and wait for user approval on whether to wait for reset, switch to a lighter Codex model (`--model gpt-6.2-sol`), or finish directly in Antigravity.

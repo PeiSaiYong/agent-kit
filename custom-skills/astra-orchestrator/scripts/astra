@@ -22,7 +22,7 @@ DEFAULT_MODEL = os.environ.get("ASTRA_MODEL", "gpt-6.3-astra")
 FALLBACK_MODEL = os.environ.get("ASTRA_FALLBACK_MODEL", "gpt-6.2-astra")
 TIER_CACHE_TTL_SECONDS = 6 * 3600
 AUTO_UPDATE_TTL_SECONDS = 12 * 3600
-DEFAULT_EFFORT = normalize_effort(os.environ.get("ASTRA_EFFORT", "ultra"))
+DEFAULT_EFFORT = normalize_effort(os.environ.get("ASTRA_EFFORT", "xhigh"))
 DEFAULT_SPEED = os.environ.get("ASTRA_SPEED", "fast").strip().lower() or "fast"
 VALID_EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra", "ultracode", "persistent")
 VALID_SPEEDS = ("fast", "inherit")
@@ -400,8 +400,9 @@ def emit_run_result(
 
 def defaults_help(effort: str, speed: str) -> str:
     effort_note = (
-        "maximum reasoning + automatic task delegation; alias: ultracode"
-        if effort == "ultra" else "ASTRA_EFFORT override"
+        "extra high reasoning depth; pass --effort ultra/ultracode or persistent to override"
+        if effort == "xhigh"
+        else ("maximum reasoning + automatic task delegation; alias: ultracode" if effort == "ultra" else "ASTRA_EFFORT override")
     )
     speed_note = 'service_tier="priority" Fast mode' if speed == "fast" else "use Codex settings"
     return (
@@ -410,7 +411,7 @@ def defaults_help(effort: str, speed: str) -> str:
     )
 
 
-RUN_DEFAULTS_HELP = defaults_help("ultra", "fast")
+RUN_DEFAULTS_HELP = defaults_help("xhigh", "fast")
 RUN_OPTIONS_HELP = f"""  --effort <level>                   {'|'.join(VALID_EFFORTS)} (ASTRA_EFFORT)
   --speed <fast|inherit>             Use Fast or inherit the Codex tier (ASTRA_SPEED)"""
 
@@ -423,7 +424,7 @@ help:
   astra watch [<session_id>] [--once]
   astra update
 run_options:
-  --effort <level>                   Default: ultra (alias: ultracode) for task, review and resume
+  --effort <level>                   Default: xhigh for task, review and resume
   --speed <fast|inherit>             Default: fast (service_tier="priority", ultrafast disabled)
 """.strip()
 
