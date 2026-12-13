@@ -13,12 +13,19 @@ import sys
 import tempfile
 import time
 
+
+def normalize_effort(effort: str) -> str:
+    return "ultra" if effort == "ultracode" else effort
+
+
 DEFAULT_MODEL = os.environ.get("ASTRA_MODEL", "gpt-6.3-astra")
 FALLBACK_MODEL = os.environ.get("ASTRA_FALLBACK_MODEL", "gpt-6.2-astra")
 TIER_CACHE_TTL_SECONDS = 6 * 3600
 AUTO_UPDATE_TTL_SECONDS = 12 * 3600
-DEFAULT_EFFORT = os.environ.get("ASTRA_EFFORT", "xhigh")
-VALID_EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra", "persistent")
+DEFAULT_EFFORT = normalize_effort(os.environ.get("ASTRA_EFFORT", "ultra"))
+DEFAULT_SPEED = os.environ.get("ASTRA_SPEED", "fast").strip().lower() or "fast"
+VALID_EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra", "ultracode", "persistent")
+VALID_SPEEDS = ("fast", "inherit")
 VALID_SANDBOXES = ("workspace-write", "read-only")
 TRUNCATE_CHARS = 2400
 
@@ -108,6 +115,17 @@ def clamp_effort_for_model(model: str, effort: str) -> str:
     return effort
 
 
+def codex_run_options(model: str, effort: str, speed: str) -> list[str]:
+    options = [
+        "-c", 'approval_policy="never"',
+        "-m", model,
+        "-c", f'model_reasoning_effort="{effort}"',
+    ]
+    if speed == "fast":
+        options.extend(["-c", 'service_tier="priority"'])
+    return options
+
+
 def is_tier_unsupported_error(final_msg: str, stdout_str: str, stderr_str: str) -> bool:
     blob = f"{final_msg}\n{stdout_str}\n{stderr_str}".lower()
     return (
@@ -119,6 +137,36 @@ def is_tier_unsupported_error(final_msg: str, stdout_str: str, stderr_str: str) 
 def fail_usage(msg: str, help_text: str) -> None:
     sys.stdout.write(f"error: {msg}\n{help_text.strip()}\n")
     sys.exit(2)
+
+
+def validate_speed(speed: str, source: str, help_text: str) -> str:
+    if speed not in VALID_SPEEDS:
+        reason = f"ultrafast is disabled for {source}" if speed == "ultrafast" else f"invalid {source} '{speed}'"
+        fail_usage(
+            f"{reason} (valid: {', '.join(VALID_SPEEDS)} — only free/promo Fast mode "
+            'service_tier="priority" is allowed, never ultrafast)',
+            help_text,
+        )
+    return speed
+
+
+def run_defaults(help_text: str) -> tuple[str, str]:
+    validate_speed(DEFAULT_SPEED, "ASTRA_SPEED", help_text)
+    if DEFAULT_EFFORT not in VALID_EFFORTS:
+        fail_usage(f"invalid ASTRA_EFFORT '{DEFAULT_EFFORT}' (valid: {', '.join(VALID_EFFORTS)})", help_text)
+    return DEFAULT_EFFORT, DEFAULT_SPEED
+
+
+def parse_run_flag(args: list[str], i: int, help_text: str) -> str:
+    flag = args[i]
+    if i + 1 >= len(args):
+        fail_usage(f"{flag} requires a value", help_text)
+    value = args[i + 1]
+    if flag == "--speed":
+        return validate_speed(value.strip().lower(), flag, help_text)
+    if value not in VALID_EFFORTS:
+        fail_usage(f"invalid --effort '{value}' (valid: {', '.join(VALID_EFFORTS)})", help_text)
+    return normalize_effort(value)
 
 
 def fail_runtime(msg: str, fix_cmd: str) -> None:
@@ -302,6 +350,7 @@ def emit_run_result(
     status: str,
     model: str,
     effort: str,
+    speed: str,
     cwd: str,
     message: str,
     full: bool,
@@ -320,6 +369,7 @@ def emit_run_result(
     sys.stdout.write(f"  session_id: {session_id or 'unknown'}\n")
     sys.stdout.write(f"  model: {model}\n")
     sys.stdout.write(f"  effort: {effort}\n")
+    sys.stdout.write(f"  speed: {speed}\n")
     sys.stdout.write(f"  cwd: {collapse_home(cwd)}\n")
     if shown:
         indented = "\n".join("    " + ln for ln in shown.splitlines())
@@ -348,23 +398,43 @@ def emit_run_result(
             sys.stdout.write(f"  {h}\n")
 
 
+def defaults_help(effort: str, speed: str) -> str:
+    effort_note = (
+        "maximum reasoning + automatic task delegation; alias: ultracode"
+        if effort == "ultra" else "ASTRA_EFFORT override"
+    )
+    speed_note = 'service_tier="priority" Fast mode' if speed == "fast" else "use Codex settings"
+    return (
+        f"default_effort: {effort} ({effort_note})\n"
+        f"default_speed: {speed} ({speed_note}; ultrafast disabled)"
+    )
+
+
+RUN_DEFAULTS_HELP = defaults_help("ultra", "fast")
+RUN_OPTIONS_HELP = f"""  --effort <level>                   {'|'.join(VALID_EFFORTS)} (ASTRA_EFFORT)
+  --speed <fast|inherit>             Use Fast or inherit the Codex tier (ASTRA_SPEED)"""
+
 HOME_HELP = """
 help:
-  astra task "<prompt>" [--cd <dir>] [--effort xhigh] [--sandbox workspace-write|read-only] [--worktree]
+  astra task "<prompt>" [--cd <dir>] [--sandbox workspace-write|read-only] [--worktree]
   astra review ["<prompt>"] [--cd <dir>] [--uncommitted | --base <branch> | --commit <sha>]
-  astra resume <session_id|--last> "<prompt>" [--cd <dir>] [--effort xhigh]
+  astra resume <session_id|--last> "<prompt>" [--cd <dir>]
   astra view <session_id|--last> [--full]
-  astra watch [--once]
+  astra watch [<session_id>] [--once]
   astra update
+run_options:
+  --effort <level>                   Default: ultra (alias: ultracode) for task, review and resume
+  --speed <fast|inherit>             Default: fast (service_tier="priority", ultrafast disabled)
 """.strip()
 
-TASK_HELP = """
+TASK_HELP = f"""
 usage: astra task "<prompt>" [options]  (stdin is appended if piped)
+{RUN_DEFAULTS_HELP}
 options:
   --cd <dir>                         Working directory (default: current directory)
   --skill <name-or-path>             Inject craft/design SKILL.md instruction first (repeatable)
   --model <slug>                     Codex model slug (default: gpt-6.3-astra)
-  --effort <level>                   low|medium|high|xhigh|max|ultra|persistent (default: xhigh)
+{RUN_OPTIONS_HELP}
   --sandbox <mode>                   workspace-write|read-only (default: workspace-write)
   --worktree                         Execute inside an isolated Codex-managed Git worktree
   --image <file>                     Attach image file (repeatable)
@@ -375,8 +445,9 @@ examples:
   astra task "Implement Option 2 in Podium.tsx and call.css" --skill design-taste-frontend --cd ~/project
 """.strip()
 
-REVIEW_HELP = """
+REVIEW_HELP = f"""
 usage: astra review ["<prompt>"] [options]
+{RUN_DEFAULTS_HELP}
 options:
   --cd <dir>                         Repository directory (default: current directory)
   --intent <summary>                 Goal & constraints so reviewer doesn't flag intentional design choices
@@ -384,20 +455,22 @@ options:
   --base <branch>                    Review changes against base branch (e.g. main)
   --commit <sha>                     Review changes introduced by a specific commit
   --model <slug>                     Codex model slug (default: gpt-6.3-astra)
-  --effort <level>                   low|medium|high|xhigh|max|ultra (default: xhigh)
+{RUN_OPTIONS_HELP}
   --full                             Print complete review output without truncation
 examples:
   astra review --uncommitted --intent "Remove THE GLASS viewport; keep HOUSE PLAN modal intact" --cd ~/project
   astra review "Focus on race conditions and SQL LIMIT filtering" --base main
 """.strip()
 
-RESUME_HELP = """
+RESUME_HELP = f"""
 usage: astra resume <session_id|--last> "<prompt>" [options]
+{RUN_DEFAULTS_HELP}
 options:
   --cd <dir>                         Working directory (default: current directory)
   --model <slug>                     Codex model slug (default: gpt-6.3-astra)
-  --effort <level>                   low|medium|high|xhigh|max|ultra|persistent (default: xhigh)
+{RUN_OPTIONS_HELP}
   --image <file>                     Attach image file (repeatable)
+  --raw-prompt                       Do not append the orchestrator status reminder
   --full                             Print complete response without truncation
 examples:
   astra resume 019b2f4a-1234-7000-8000-abcdef123456 "User picked Option A: 0 candles burned."
@@ -414,10 +487,12 @@ examples:
 
 
 def cmd_home() -> None:
+    effort, speed = run_defaults(HOME_HELP)
     exe = collapse_home(str(pathlib.Path(__file__).resolve()))
     codex_bin = find_codex()
     sys.stdout.write(f"bin: {exe}\n")
     sys.stdout.write("description: Orchestrate OpenAI Codex (gpt-6.3-astra) coding tasks, cold reviews, and resumable threads\n")
+    sys.stdout.write(defaults_help(effort, speed) + "\n")
     if not codex_bin:
         sys.stdout.write("codex_cli: missing\n")
         sys.stdout.write("help[1]:\n  Install OpenAI Codex CLI (`npm i -g @openai/codex`) and run `codex login`\n")
@@ -432,7 +507,6 @@ def cmd_home() -> None:
         sys.stdout.write(f"active_model: {eff_model} ({model_note})\n")
     else:
         sys.stdout.write(f"active_model: {eff_model}\n")
-    sys.stdout.write(f"default_effort: {DEFAULT_EFFORT} (overrides ambient persistent mode unless --effort persistent is passed)\n")
     sessions = recent_sessions(5)
     if sessions:
         sys.stdout.write(f"recent_sessions[{len(sessions)}]{{id,updated_at,title}}:\n")
@@ -461,7 +535,7 @@ def parse_and_run_task(args: list[str]) -> None:
     cwd = os.getcwd()
     model = DEFAULT_MODEL
     explicit_model = False
-    effort = DEFAULT_EFFORT
+    effort, speed = run_defaults(TASK_HELP)
     sandbox = "workspace-write"
     worktree = False
     raw_prompt = False
@@ -490,11 +564,10 @@ def parse_and_run_task(args: list[str]) -> None:
             explicit_model = True
             i += 2
         elif a == "--effort":
-            if i + 1 >= len(args):
-                fail_usage("--effort requires a value", TASK_HELP)
-            effort = args[i + 1]
-            if effort not in VALID_EFFORTS:
-                fail_usage(f"invalid --effort '{effort}' (valid: {', '.join(VALID_EFFORTS)})", TASK_HELP)
+            effort = parse_run_flag(args, i, TASK_HELP)
+            i += 2
+        elif a == "--speed":
+            speed = parse_run_flag(args, i, TASK_HELP)
             i += 2
         elif a == "--sandbox":
             if i + 1 >= len(args):
@@ -588,12 +661,7 @@ def parse_and_run_task(args: list[str]) -> None:
             cmd = [
                 codex_bin,
                 "exec",
-                "-c",
-                'approval_policy="never"',
-                "-m",
-                target_model,
-                "-c",
-                f'model_reasoning_effort="{eff}"',
+                *codex_run_options(target_model, eff, speed),
                 "-s",
                 sandbox,
                 "--skip-git-repo-check",
@@ -632,6 +700,7 @@ def parse_and_run_task(args: list[str]) -> None:
             "session_id": session_id,
             "model": model,
             "effort": used_effort,
+            "speed": speed,
             "cwd": cwd,
             "message": final_msg,
             "returncode": proc.returncode,
@@ -643,6 +712,7 @@ def parse_and_run_task(args: list[str]) -> None:
             status=status,
             model=model,
             effort=used_effort,
+            speed=speed,
             cwd=cwd,
             message=final_msg,
             full=full,
@@ -660,7 +730,7 @@ def run_review(args: list[str]) -> None:
     cwd = os.getcwd()
     model = DEFAULT_MODEL
     explicit_model = False
-    effort = DEFAULT_EFFORT
+    effort, speed = run_defaults(REVIEW_HELP)
     intent_text = ""
     uncommitted = False
     base_branch = ""
@@ -688,11 +758,10 @@ def run_review(args: list[str]) -> None:
             explicit_model = True
             i += 2
         elif a == "--effort":
-            if i + 1 >= len(args):
-                fail_usage("--effort requires a value", REVIEW_HELP)
-            effort = args[i + 1]
-            if effort not in VALID_EFFORTS:
-                fail_usage(f"invalid --effort '{effort}' (valid: {', '.join(VALID_EFFORTS)})", REVIEW_HELP)
+            effort = parse_run_flag(args, i, REVIEW_HELP)
+            i += 2
+        elif a == "--speed":
+            speed = parse_run_flag(args, i, REVIEW_HELP)
             i += 2
         elif a == "--uncommitted":
             uncommitted = True
@@ -764,12 +833,7 @@ def run_review(args: list[str]) -> None:
                 cmd = [
                     codex_bin,
                     "exec",
-                    "-c",
-                    'approval_policy="never"',
-                    "-m",
-                    target_model,
-                    "-c",
-                    f'model_reasoning_effort="{eff}"',
+                    *codex_run_options(target_model, eff, speed),
                     "-s",
                     "read-only",
                     "--json",
@@ -783,12 +847,7 @@ def run_review(args: list[str]) -> None:
                     codex_bin,
                     "exec",
                     "review",
-                    "-c",
-                    'approval_policy="never"',
-                    "-m",
-                    target_model,
-                    "-c",
-                    f'model_reasoning_effort="{eff}"',
+                    *codex_run_options(target_model, eff, speed),
                     "--json",
                     "-o",
                     str(last_file),
@@ -830,6 +889,7 @@ def run_review(args: list[str]) -> None:
             "session_id": session_id,
             "model": model,
             "effort": used_effort,
+            "speed": speed,
             "cwd": cwd,
             "message": final_msg,
             "returncode": proc.returncode,
@@ -841,6 +901,7 @@ def run_review(args: list[str]) -> None:
             status=status,
             model=model,
             effort=used_effort,
+            speed=speed,
             cwd=cwd,
             message=final_msg,
             full=full,
@@ -858,7 +919,7 @@ def run_resume(args: list[str]) -> None:
     cwd = os.getcwd()
     model = DEFAULT_MODEL
     explicit_model = False
-    effort = DEFAULT_EFFORT
+    effort, speed = run_defaults(RESUME_HELP)
     use_last = False
     full = False
     raw_prompt = False
@@ -880,11 +941,10 @@ def run_resume(args: list[str]) -> None:
             explicit_model = True
             i += 2
         elif a == "--effort":
-            if i + 1 >= len(args):
-                fail_usage("--effort requires a value", RESUME_HELP)
-            effort = args[i + 1]
-            if effort not in VALID_EFFORTS:
-                fail_usage(f"invalid --effort '{effort}' (valid: {', '.join(VALID_EFFORTS)})", RESUME_HELP)
+            effort = parse_run_flag(args, i, RESUME_HELP)
+            i += 2
+        elif a == "--speed":
+            speed = parse_run_flag(args, i, RESUME_HELP)
             i += 2
         elif a == "--image":
             if i + 1 >= len(args):
@@ -951,12 +1011,7 @@ def run_resume(args: list[str]) -> None:
                 codex_bin,
                 "exec",
                 "resume",
-                "-c",
-                'approval_policy="never"',
-                "-m",
-                target_model,
-                "-c",
-                f'model_reasoning_effort="{eff}"',
+                *codex_run_options(target_model, eff, speed),
                 "--skip-git-repo-check",
                 "--json",
                 "-o",
@@ -996,6 +1051,7 @@ def run_resume(args: list[str]) -> None:
             "session_id": effective_id,
             "model": model,
             "effort": used_effort,
+            "speed": speed,
             "cwd": cwd,
             "message": final_msg,
             "returncode": proc.returncode,
@@ -1007,6 +1063,7 @@ def run_resume(args: list[str]) -> None:
             status=status,
             model=model,
             effort=used_effort,
+            speed=speed,
             cwd=cwd,
             message=final_msg,
             full=full,
@@ -1054,6 +1111,7 @@ def run_view(args: list[str]) -> None:
         status=data.get("status", "done"),
         model=data.get("model", DEFAULT_MODEL),
         effort=data.get("effort", DEFAULT_EFFORT),
+        speed=data.get("speed", "inherit"),
         cwd=data.get("cwd", os.getcwd()),
         message=data.get("message", ""),
         full=full,
@@ -1095,6 +1153,20 @@ def format_rollout_event(raw_line: str, state: dict) -> str | None:
         if mdl and mdl != state.get("model"):
             state["model"] = mdl
             return f"[model] {mdl}"
+        return None
+
+    if etype == "event_msg" and ptype == "thread_settings_applied":
+        ts = payload.get("thread_settings") or {}
+        if not isinstance(ts, dict) or not ts:
+            return None
+        mdl = ts.get("model") or state.get("model") or "unknown"
+        eff = ts.get("reasoning_effort") or "unknown"
+        tier = ts.get("service_tier")
+        spd = "fast" if tier == "priority" else str(tier or "standard")
+        settings = f"[settings] model={mdl} | effort={eff} | speed={spd}"
+        if settings != state.get("settings"):
+            state["settings"] = settings
+            return settings
         return None
 
     if etype == "response_item":
@@ -1143,10 +1215,18 @@ def format_rollout_event(raw_line: str, state: dict) -> str | None:
     return None
 
 
+def watch_tail(lines: list[str], limit: int, state: dict) -> list[str]:
+    tail = lines[-limit:]
+    settings = state.get("settings")
+    if settings and settings not in tail:
+        tail.insert(0, settings)
+    return tail
+
+
 def run_watch(args: list[str]) -> None:
     help_txt = (
         "usage: astra watch [<session_id>] [--once]\n"
-        "Streams human-readable live Astra commentary, tool calls, and remaining ChatGPT quota %.\n"
+        "Streams applied model, effort and speed, live commentary, tool calls and remaining ChatGPT quota %.\n"
         "Press Ctrl+C to stop watching at any time (does NOT interrupt Astra)."
     )
     if "--help" in args or "-h" in args:
@@ -1182,7 +1262,7 @@ def run_watch(args: list[str]) -> None:
                         rendered.append(out)
         for h in header_lines[:2]:
             sys.stdout.write(h + "\n")
-        for r in rendered[-15:]:
+        for r in watch_tail(rendered, 15, state):
             sys.stdout.write(r + "\n")
         return
 
@@ -1198,7 +1278,7 @@ def run_watch(args: list[str]) -> None:
                     sys.stdout.write(out + "\n")
                 else:
                     recent_buf.append(out)
-        for r in recent_buf[-12:]:
+        for r in watch_tail(recent_buf, 12, state):
             sys.stdout.write(r + "\n")
         sys.stdout.flush()
 
