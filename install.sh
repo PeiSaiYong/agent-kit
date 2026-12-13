@@ -304,7 +304,7 @@ PY
 }
 
 ensure_antigravity_routing_rule() {
-  # Retire older managed blocks and trim blank lines before the new footer.
+  # Retire any managed astra-routing footer block and trim trailing blank lines.
   awk '
     /<!-- agent-kit:astra-routing:start -->/ { skip=1; next }
     /<!-- agent-kit:astra-routing:end -->/ { skip=0; next }
@@ -312,17 +312,8 @@ ensure_antigravity_routing_rule() {
     END {
       while (n > 0 && lines[n] ~ /^[[:space:]]*$/) n--
       for (i = 1; i <= n; i++) print lines[i]
-      if (n) print ""
     }
   ' "$1"
-  cat <<'EOF'
-<!-- agent-kit:astra-routing:start -->
-## Pure Orchestrator Routing (Astra)
-Act as Tech Lead via `astra-orchestrator` (`~/.local/bin/astra`):
-- Route UI/UX, features, refactors & fixes to `astra task --verify "<test-cmd>"` (`--skill <name>`); edit <=5 lines only.
-- Do not poll `astra watch`; wait for task wakeup, stay in execution phase for mechanical fixes (no plan-mode cache bounce), and verify `git diff` + live runtime/browser independently. Fix harness/MCP blocks (`--trust`, `mcp__playwright`, `mcp__computer_use`) instead of assuming Astra cannot.
-<!-- agent-kit:astra-routing:end -->
-EOF
 }
 
 claude_harness_notes() {

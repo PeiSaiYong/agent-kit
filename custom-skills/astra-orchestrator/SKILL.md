@@ -1,35 +1,30 @@
 ---
 name: astra-orchestrator
 description: >-
-  Model-agnostic Pure Orchestrator workflow delegating UI/UX design decisions, motion/CSS, feature coding,
-  refactoring, bug fixes, and closed-loop verify/cold-review gating from Antigravity or Claude Code to
-  OpenAI Codex CLI on the user's flat ChatGPT subscription while the lead orchestrator owns user dialogue,
-  final independent verification, and cloud deploys.
+  On-demand CLI bridge (`~/.local/bin/astra`) for explicitly requested OpenAI Codex CLI tasks,
+  adversarial cold diff audits (`astra review`), and token telemetry (`astra stats`). Activate ONLY
+  when the user explicitly asks to use `astra` or run a cold Codex review; never auto-route normal
+  coding, UI/UX, refactors, or bug fixes out of the active session model.
 ---
 
-# Pure Orchestrator Mode (Lead Orchestrator -> Delegated Codex Builder & Cold Reviewer)
+# On-Demand Astra CLI (`astra review`, `astra stats`, and Explicit Codex Delegation)
 
-Use `~/.local/bin/astra` (or `./scripts/astra` relative to this `SKILL.md`) so the active lead orchestrator operates strictly as Tech Lead, QA Verifier, and Release Manager, while Codex CLI (`astra`) executes creative design, hands-on coding, deterministic test checks, and cold adversarial diff reviews on the user's flat ChatGPT subscription (`$0` marginal API spend).
+> **Activation Rule:** Do **not** automatically route normal coding, UI/UX, refactoring, or bug-fix work to `astra task`, and do **not** enforce any `<= 5`-line direct-edit cap. Edit files and run tests directly in the active session model by default. Use `~/.local/bin/astra` **only** when the user explicitly asks to delegate a task to `astra` / Codex CLI, run an adversarial cold diff review (`astra review`), or inspect Codex token telemetry (`astra stats`).
 
 `astra` is **100% model-agnostic**: by default (`--model inherit`), it omits `-m` so Codex CLI automatically runs whatever flagship model is configured as default (or set in `~/.codex/config.toml`), and it never caps reasoning effort by model name prefix.
 
-## 1. Role Split & Anti-Waste Rules
+## 1. When Explicitly Invoked: Workflow & Anti-Waste Rules
 
-1. **Delegated Codex Builder & Internal Closed-Loop Gate (~95-100% of design, implementation & v1 self-healing):**
-   - **Design & Creative Direction:** Delegate UI/UX redesign options, layout decisions, motion choreography, component styling, and gameplay/product proposals to `astra task --sandbox read-only` (with `--skill <name>`) prior to approval, and `workspace-write` when building.
-   - **Closed-Loop `Build -> Verify -> Cold Review -> Auto-Fix` Gate:** On every `workspace-write` coding task, pass `--verify "<fast-test-cmd>"` (e.g. `--verify "npm run typecheck && npx vitest run && npm run build"` or `--verify "npm run verify:fast"`). Inside one single `astra task` invocation (at `0` orchestrator tokens), `scripts/astra` automatically runs the builder, executes `--verify`, spawns a separate cold read-only review against the uncommitted diff, and auto-resumes the builder for up to `2` fix rounds until `--verify` passes and cold review returns `VERDICT: CLEAN`.
-   - **Tiny-Tweak Escape Hatch:** Only edit a file directly in the lead orchestrator for trivial `<= 5`-line mechanical typo, env, or config tweaks where a subprocess adds zero value.
-2. **Lead Orchestrator (Briefing, Final Verification, Live QA & Cloud Ops):**
-   - **Brief authoring:** Read the repository map, track user requirements, and prepare the 6-Part Expert Brief in Section 2.
-   - **Skill Forwarding (`--skill <name>`):** Automatically pass one `--skill` per relevant design or domain skill in `.agents/skills/` or `~/.agents/skills/` (such as `--skill backend-production-seams` or `--skill monthly-performance-reports`). Never wait for the user to name a skill.
-   - **Zero `astra watch` Polling:** Pass a generous `NotificationTimeoutSeconds` (e.g. `600`) on background `astra task` calls and wait for reactive completion wakeup. Never poll `astra watch --once` in a loop (each poll re-reads the entire orchestrator context window).
-   - **Stay in Execution Phase for Mechanical Fixes:** Do not bounce from execution mode back to plan mode (`enter_plan_mode`) for test, lint, or runtime CLI-flag fixes (which wipes the prompt cache). Only return to plan mode when product behavior, architecture, or a user decision changes.
-   - **Independent Final Verification (never trust self-certification):**
-     1. Run `git status -sb` and read `git diff` against every requirement in the brief.
-     2. Skip redundant manual `astra review` when `astra task` already reported `gate: clean (..., verify=pass, cold_review=clean)` - instead run your independent `git diff` inspection, any integration/build checks not covered by `--verify`, and real browser/Playwright/runtime log verification.
-     3. If `status: needs_attention` returns with `gate_findings`, inspect the findings and either resolve directly (`<= 5` lines) or run one targeted `astra resume <session_id> "<fix>"`.
-   - **Equip & diagnose harness blocks (never blame the model):** `astra` passes `--trust`, `approvals_reviewer="auto_review"`, `sandbox_workspace_write.network_access=true`, and preserved `sandbox_mode` across `task`/`resume` so Codex receives outside-sandbox `mcp__playwright` (screenshots in `/tmp/playwright-mcp`) and `mcp__computer_use` without triggering macOS Seatbelt crashes on raw browser binaries. Whenever Codex reports a sandbox or MCP block, inspect `~/.codex/config.toml` and `scripts/astra` rather than assuming the model cannot use browser tools.
-   - **Authenticated Tools, MCPs & Deploys:** Execute `git push`, Cloudflare `wrangler deploy`, cloud CLIs, and OAuth actions directly in the lead orchestrator - never pass credentials to `astra`.
+1. **On-Demand Cold Review or Explicit Builder Delegation:**
+   - **Adversarial Cold Diff Review (`astra review`):** Run `~/.local/bin/astra review --base main --intent "<goal & invariants>"` (or `--uncommitted`) before a PR or high-risk release when requested.
+   - **Closed-Loop `Build -> Verify -> Cold Review -> Auto-Fix` Gate (when `astra task` is explicitly requested):** On any `workspace-write` coding task delegated to `astra`, pass `--verify "<fast-test-cmd>"` (e.g. `--verify "npm run typecheck && npx vitest run && npm run build"`). Inside one single `astra task` invocation, `scripts/astra` runs the builder, executes `--verify`, spawns a cold read-only review against the uncommitted diff, and auto-resumes for up to `2` fix rounds until `--verify` passes and cold review returns `VERDICT: CLEAN`.
+2. **Caller Responsibilities (when invoking `astra`):**
+   - **Skill Forwarding (`--skill <name>`):** Pass relevant domain skills from `.agents/skills/` or `~/.agents/skills/` (such as `--skill backend-production-seams`).
+   - **Zero `astra watch` Polling:** Pass a generous `NotificationTimeoutSeconds` (e.g. `600`) on background `astra task` calls and wait for reactive wakeup. Never poll `astra watch --once` in a loop.
+   - **Stay in Execution Phase for Mechanical Fixes:** Do not bounce from execution mode back to plan mode (`enter_plan_mode`) for mechanical test, lint, or CLI-flag fixes.
+   - **Independent Final Verification (never trust self-certification):** Always inspect `git status -sb`, `git diff`, integration/build checks, and real browser/runtime logs independently.
+   - **Equip & diagnose harness blocks:** `astra` passes `--trust`, `approvals_reviewer="auto_review"`, `sandbox_workspace_write.network_access=true`, and preserved `sandbox_mode` across `task`/`resume` so Codex receives `mcp__playwright` and `mcp__computer_use`.
+   - **Authenticated Tools, MCPs & Deploys:** Execute `git push`, Cloudflare `wrangler deploy`, cloud CLIs, and OAuth actions directly - never pass credentials to `astra`.
 
 ## 2. The 6-Part Expert Brief
 
