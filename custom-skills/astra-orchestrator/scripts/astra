@@ -212,7 +212,25 @@ def recent_sessions(limit: int = 5) -> list[dict]:
     return rows
 
 
-def detect_status(message: str, returncode: int) -> str:
+def is_quota_exhausted_error(message: str, stderr_str: str) -> bool:
+    blob = f"{message}\n{stderr_str}".lower()
+    return any(
+        phrase in blob
+        for phrase in (
+            "usage limit",
+            "hit your limit",
+            "reached your limit",
+            "rate limit exceeded",
+            "quota exceeded",
+            "insufficient_quota",
+            "try again at",
+        )
+    )
+
+
+def detect_status(message: str, returncode: int, stderr_str: str = "") -> str:
+    if returncode != 0 and is_quota_exhausted_error(message, stderr_str):
+        return "quota_exhausted"
     stripped = message.lstrip()
     upper = stripped[:40].upper()
     if upper.startswith("NEEDS_INPUT:"):
@@ -306,7 +324,7 @@ def emit_run_result(
         sys.stdout.write(f"  message: |\n{indented}\n")
     else:
         sys.stdout.write("  message: (empty response)\n")
-    if status == "error" and stderr_tail:
+    if status in ("error", "quota_exhausted") and stderr_tail:
         indented_err = "\n".join("    " + ln for ln in stderr_tail.splitlines()[-12:])
         sys.stdout.write(f"  diagnostics: |\n{indented_err}\n")
 
@@ -314,7 +332,11 @@ def emit_run_result(
     target_ref = session_id or "--last"
     if truncated:
         hints.append(f"Run `astra view {target_ref} --full` to read the complete {total_chars}-char response")
-    if status in ("needs_input", "needs_context"):
+    if status == "quota_exhausted":
+        hints.append(
+            "STOP — do NOT switch models or code silently. Report Codex reset time + done vs. remaining tasks to the user and ask how to proceed."
+        )
+    elif status in ("needs_input", "needs_context"):
         hints.append(f'Run `astra resume {target_ref} "<answer>"` after resolving the question')
     elif status == "done" and mode == "task":
         hints.append(f'Inspect `git diff` & run tests; if incomplete, run `astra resume {target_ref} "<follow-up>"`')
@@ -600,7 +622,7 @@ def parse_and_run_task(args: list[str]) -> None:
                 model = FALLBACK_MODEL
                 proc, session_id, final_msg, used_effort = exec_once(model)
 
-        status = detect_status(final_msg, proc.returncode)
+        status = detect_status(final_msg, proc.returncode, proc.stderr or "")
         payload = {
             "mode": "task",
             "status": status,
@@ -623,7 +645,7 @@ def parse_and_run_task(args: list[str]) -> None:
             full=full,
             stderr_tail=(proc.stderr or "").strip(),
         )
-        if status == "error":
+        if status in ("error", "quota_exhausted"):
             sys.exit(1)
 
 
@@ -795,7 +817,10 @@ def run_review(args: list[str]) -> None:
                 model = FALLBACK_MODEL
                 proc, session_id, final_msg, used_effort = exec_review_once(model)
 
-        status = "error" if proc.returncode != 0 and not final_msg else "done"
+        if proc.returncode != 0 and is_quota_exhausted_error(final_msg, proc.stderr or ""):
+            status = "quota_exhausted"
+        else:
+            status = "error" if proc.returncode != 0 and not final_msg else "done"
         payload = {
             "mode": "review",
             "status": status,
@@ -818,7 +843,7 @@ def run_review(args: list[str]) -> None:
             full=full,
             stderr_tail=(proc.stderr or "").strip(),
         )
-        if status == "error":
+        if status in ("error", "quota_exhausted"):
             sys.exit(1)
 
 
@@ -961,7 +986,7 @@ def run_resume(args: list[str]) -> None:
                 proc, session_id, final_msg, used_effort = exec_resume_once(model)
 
         effective_id = session_id or target_session
-        status = detect_status(final_msg, proc.returncode)
+        status = detect_status(final_msg, proc.returncode, proc.stderr or "")
         payload = {
             "mode": "resume",
             "status": status,
@@ -984,7 +1009,7 @@ def run_resume(args: list[str]) -> None:
             full=full,
             stderr_tail=(proc.stderr or "").strip(),
         )
-        if status == "error":
+        if status in ("error", "quota_exhausted"):
             sys.exit(1)
 
 

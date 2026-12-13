@@ -63,3 +63,8 @@ Structure every `astra task` prompt (or piped `stdin` spec) with 4 explicit sect
    ~/.local/bin/astra view <session_id> --full
    ~/.local/bin/astra update
    ```
+
+## 4. Quota Exhaustion Gate (`status: quota_exhausted`)
+
+- Default reasoning effort is **`xhigh`** (pass `--effort persistent` only when the user explicitly requests a multi-hour marathon run).
+- If `astra` returns `status: quota_exhausted`, **stop immediately—never switch models or take over coding silently**. Report to the user: (1) the ChatGPT Codex usage-limit / reset time, (2) what slices are already completed vs. remaining, and wait for user approval on whether to wait for reset, switch to a lighter Codex model (`--model gpt-6.2-sol`), or finish directly in Antigravity.
