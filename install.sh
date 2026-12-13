@@ -426,6 +426,16 @@ install_antigravity() {
   if ! cmp -s "$KIT_DIR/rules/verify-problem-first.md" "$dst/rules/verify-problem-first.md"; then
     cp "$KIT_DIR/rules/verify-problem-first.md" "$dst/rules/verify-problem-first.md"
   fi
+  if ! cmp -s "$KIT_DIR/rules/no-generative-ui.md" "$dst/rules/no-generative-ui.md"; then
+    cp "$KIT_DIR/rules/no-generative-ui.md" "$dst/rules/no-generative-ui.md"
+  fi
+  mkdir -p "$HOME/.gemini/config/rules" "$HOME/.gemini/config/skills"
+  cp "$KIT_DIR/rules/no-generative-ui.md" "$HOME/.gemini/config/rules/no-generative-ui.md"
+  ln -sfn "$KIT_DIR/antigravity-overrides/skills/generative_ui" "$HOME/.gemini/config/skills/generative_ui"
+  if [ -d "$HOME/.gemini/antigravity-cli" ]; then
+    mkdir -p "$HOME/.gemini/antigravity-cli/skills"
+    ln -sfn "$KIT_DIR/antigravity-overrides/skills/generative_ui" "$HOME/.gemini/antigravity-cli/skills/generative_ui"
+  fi
   link_custom_skills "$HOME/.gemini/config/skills"
   install_global_rules "$HOME/.gemini/GEMINI.md" antigravity
 }
@@ -449,6 +459,8 @@ install_claude() {
     echo "  [ok] Linked skills and agents into $HOME/.claude/{skills,agents}"
   fi
   write_model_rule "$HOME/.claude/rules/pstack-models.md" claude
+  mkdir -p "$HOME/.claude/rules"
+  awk '/^# / { p=1 } p' "$KIT_DIR/rules/no-generative-ui.md" > "$HOME/.claude/rules/no-generative-ui.md"
   install_global_rules "$HOME/.claude/CLAUDE.md" claude
   link_custom_skills "$HOME/.claude/skills"
 }
@@ -492,6 +504,7 @@ install_cursor() {
   echo "  [ok] Linked skills into $HOME/.cursor/skills and agents into $HOME/.cursor/agents"
   write_model_rule "$HOME/.cursor/rules/pstack-models.mdc" cursor
   sed 's/^trigger: always_on$/alwaysApply: true/' "$KIT_DIR/rules/verify-problem-first.md" > "$HOME/.cursor/rules/verify-problem-first.mdc"
+  sed 's/^trigger: always_on$/alwaysApply: true/' "$KIT_DIR/rules/no-generative-ui.md" > "$HOME/.cursor/rules/no-generative-ui.mdc"
   echo "  [tip] Inside Cursor IDE you can also run: /add-plugin $REPO_SLUG"
 }
 
