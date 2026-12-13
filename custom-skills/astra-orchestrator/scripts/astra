@@ -1,0 +1,937 @@
+#!/usr/bin/env python3
+"""AXI wrapper for orchestrating OpenAI Codex CLI (gpt-6.3-astra) from Antigravity / Claude Code."""
+
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+DEFAULT_MODEL = os.environ.get("ASTRA_MODEL", "gpt-6.3-astra")
+FALLBACK_MODEL = os.environ.get("ASTRA_FALLBACK_MODEL", "gpt-6.2-astra")
+TIER_CACHE_TTL_SECONDS = 6 * 3600
+DEFAULT_EFFORT = os.environ.get("ASTRA_EFFORT", "xhigh")
+VALID_EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra", "persistent")
+VALID_SANDBOXES = ("workspace-write", "read-only")
+TRUNCATE_CHARS = 2400
+
+ORCHESTRATION_CONTRACT = """
+[ORCHESTRATOR CONTRACT]
+You are running as a specialist worker orchestrated by a lead engineering agent.
+1. Stay strictly within the requested scope. Do not touch unrelated files, cloud deployments, or external credentials.
+2. If you hit a genuine product ambiguity requiring a human choice, STOP immediately and begin your final message with `NEEDS_INPUT:` followed by concise bullet questions.
+3. If you are missing repository context or permissions that the lead agent can supply, STOP immediately and begin your final message with `NEEDS_CONTEXT:` followed by what you need.
+4. If an unrecoverable blocker prevents progress, STOP immediately and begin your final message with `BLOCKED:` followed by the exact error.
+5. Otherwise, complete 100% of the requested slice, verify locally where possible, and begin your final message with `DONE:` followed by a concise summary of files changed and checks run.
+""".strip()
+
+
+def collapse_home(path_str: str) -> str:
+    home = str(pathlib.Path.home())
+    if path_str == home:
+        return "~"
+    if path_str.startswith(home + os.sep):
+        return "~" + path_str[len(home):]
+    return path_str
+
+
+def find_codex() -> str | None:
+    found = shutil.which("codex")
+    if found:
+        return found
+    for candidate in (
+        pathlib.Path.home() / ".local" / "bin" / "codex",
+        pathlib.Path("/opt/homebrew/bin/codex"),
+        pathlib.Path("/usr/local/bin/codex"),
+    ):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
+def state_cache_dir() -> pathlib.Path:
+    d = pathlib.Path.home() / ".codex" / "tmp" / "astra-orchestrator"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def auth_file_mtime() -> float:
+    auth_p = pathlib.Path.home() / ".codex" / "auth.json"
+    try:
+        return round(auth_p.stat().st_mtime, 3) if auth_p.is_file() else 0.0
+    except OSError:
+        return 0.0
+
+
+def resolve_cached_default_model(requested_model: str, explicit_model: bool) -> tuple[str, str]:
+    """Return (effective_model, note). Uses 6h cached fallback when active ChatGPT plan gates gpt-6.3-astra."""
+    if explicit_model or requested_model != DEFAULT_MODEL:
+        return requested_model, ""
+    cache_file = state_cache_dir() / "tier_model.json"
+    if not cache_file.is_file():
+        return requested_model, ""
+    try:
+        data = json.loads(cache_file.read_text(encoding="utf-8"))
+        if (
+            data.get("auth_mtime") == auth_file_mtime()
+            and time.time() - float(data.get("ts", 0)) < TIER_CACHE_TTL_SECONDS
+            and data.get("resolved_model")
+        ):
+            resolved = str(data["resolved_model"])
+            return resolved, f"auto-fallback from {DEFAULT_MODEL} (ChatGPT tier cache, rechecks every 6h)"
+    except (OSError, ValueError, json.JSONDecodeError):
+        pass
+    return requested_model, ""
+
+
+def record_tier_fallback(resolved_model: str) -> None:
+    cache_file = state_cache_dir() / "tier_model.json"
+    payload = {
+        "auth_mtime": auth_file_mtime(),
+        "ts": time.time(),
+        "requested_model": DEFAULT_MODEL,
+        "resolved_model": resolved_model,
+    }
+    cache_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
+def clamp_effort_for_model(model: str, effort: str) -> str:
+    if effort == "persistent" and not model.startswith("gpt-6.3"):
+        return "ultra"
+    return effort
+
+
+def is_tier_unsupported_error(final_msg: str, stdout_str: str, stderr_str: str) -> bool:
+    blob = f"{final_msg}\n{stdout_str}\n{stderr_str}".lower()
+    return (
+        "not supported when using codex with a chatgpt account" in blob
+        or "does not have access to model" in blob
+    )
+
+
+def fail_usage(msg: str, help_text: str) -> None:
+    sys.stdout.write(f"error: {msg}\n{help_text.strip()}\n")
+    sys.exit(2)
+
+
+def fail_runtime(msg: str, fix_cmd: str) -> None:
+    sys.stdout.write(f"error: {msg}\nhelp: {fix_cmd}\n")
+    sys.exit(1)
+
+
+def check_auth(codex_bin: str) -> tuple[bool, str]:
+    proc = subprocess.run(
+        [codex_bin, "login", "status"],
+        capture_output=True,
+        text=True,
+    )
+    combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+    first_line = combined.splitlines()[0].strip() if combined else "not logged in"
+    ok = proc.returncode == 0 and "logged in" in combined.lower() and "not logged in" not in combined.lower()
+    return ok, first_line
+
+
+def recent_sessions(limit: int = 5) -> list[dict]:
+    idx = pathlib.Path.home() / ".codex" / "session_index.jsonl"
+    if not idx.is_file():
+        return []
+    rows = []
+    try:
+        lines = idx.read_text(encoding="utf-8", errors="replace").splitlines()
+        for raw in reversed(lines):
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                obj = json.loads(raw)
+                rows.append(
+                    {
+                        "id": str(obj.get("id", "")),
+                        "title": str(obj.get("thread_name", "")).replace("\n", " ").strip() or "(untitled)",
+                        "updated_at": str(obj.get("updated_at", "")),
+                    }
+                )
+                if len(rows) >= limit:
+                    break
+            except json.JSONDecodeError:
+                continue
+    except OSError:
+        return []
+    return rows
+
+
+def detect_status(message: str, returncode: int) -> str:
+    stripped = message.lstrip()
+    upper = stripped[:40].upper()
+    if upper.startswith("NEEDS_INPUT:"):
+        return "needs_input"
+    if upper.startswith("NEEDS_CONTEXT:"):
+        return "needs_context"
+    if upper.startswith("BLOCKED:"):
+        return "blocked"
+    if upper.startswith("DONE:"):
+        return "done"
+    if returncode != 0:
+        return "error"
+    return "done"
+
+
+def extract_session_and_message(jsonl_stdout: str, last_msg_file: pathlib.Path) -> tuple[str, str]:
+    session_id = ""
+    fallback_texts: list[str] = []
+    for line in jsonl_stdout.splitlines():
+        line = line.strip()
+        if not line or not line.startswith("{"):
+            continue
+        try:
+            ev = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        for key in ("thread_id", "session_id", "conversation_id", "id"):
+            val = ev.get(key)
+            if isinstance(val, str) and re.match(r"^[0-9a-fA-F-]{16,}$", val):
+                if not session_id or key in ("thread_id", "session_id"):
+                    session_id = val
+        item = ev.get("item")
+        if isinstance(item, dict):
+            if item.get("type") in ("agent_message", "message", "assistant_message"):
+                txt = item.get("text") or item.get("content")
+                if isinstance(txt, str) and txt.strip():
+                    fallback_texts.append(txt.strip())
+        msg = ev.get("message")
+        if isinstance(msg, str) and msg.strip():
+            fallback_texts.append(msg.strip())
+
+    final_msg = ""
+    if last_msg_file.is_file():
+        final_msg = last_msg_file.read_text(encoding="utf-8", errors="replace").strip()
+    if not final_msg and fallback_texts:
+        final_msg = fallback_texts[-1]
+    if not session_id:
+        recent = recent_sessions(1)
+        if recent:
+            session_id = recent[0]["id"]
+    return session_id, final_msg
+
+
+def save_cached_output(session_id: str, payload: dict) -> None:
+    if not session_id:
+        return
+    cache_dir = state_cache_dir()
+    safe_id = re.sub(r"[^a-zA-Z0-9_.-]", "_", session_id)
+    (cache_dir / f"{safe_id}.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    (cache_dir / "last.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
+def emit_run_result(
+    *,
+    mode: str,
+    session_id: str,
+    status: str,
+    model: str,
+    effort: str,
+    cwd: str,
+    message: str,
+    full: bool,
+    stderr_tail: str = "",
+) -> None:
+    total_chars = len(message)
+    truncated = False
+    shown = message
+    if not full and total_chars > TRUNCATE_CHARS:
+        shown = message[:TRUNCATE_CHARS].rstrip() + f"\n... (truncated, {total_chars} chars total)"
+        truncated = True
+
+    sys.stdout.write("astra_run:\n")
+    sys.stdout.write(f"  mode: {mode}\n")
+    sys.stdout.write(f"  status: {status}\n")
+    sys.stdout.write(f"  session_id: {session_id or 'unknown'}\n")
+    sys.stdout.write(f"  model: {model}\n")
+    sys.stdout.write(f"  effort: {effort}\n")
+    sys.stdout.write(f"  cwd: {collapse_home(cwd)}\n")
+    if shown:
+        indented = "\n".join("    " + ln for ln in shown.splitlines())
+        sys.stdout.write(f"  message: |\n{indented}\n")
+    else:
+        sys.stdout.write("  message: (empty response)\n")
+    if status == "error" and stderr_tail:
+        indented_err = "\n".join("    " + ln for ln in stderr_tail.splitlines()[-12:])
+        sys.stdout.write(f"  diagnostics: |\n{indented_err}\n")
+
+    hints: list[str] = []
+    target_ref = session_id or "--last"
+    if truncated:
+        hints.append(f"Run `astra view {target_ref} --full` to read the complete {total_chars}-char response")
+    if status in ("needs_input", "needs_context"):
+        hints.append(f'Run `astra resume {target_ref} "<answer>"` after resolving the question')
+    elif status == "done" and mode == "task":
+        hints.append(f'Inspect `git diff` & run tests; if incomplete, run `astra resume {target_ref} "<follow-up>"`')
+    if hints:
+        sys.stdout.write(f"help[{len(hints)}]:\n")
+        for h in hints:
+            sys.stdout.write(f"  {h}\n")
+
+
+HOME_HELP = """
+help:
+  astra task "<prompt>" [--cd <dir>] [--effort xhigh] [--sandbox workspace-write|read-only] [--worktree]
+  astra review ["<prompt>"] [--cd <dir>] [--uncommitted | --base <branch> | --commit <sha>]
+  astra resume <session_id|--last> "<prompt>" [--cd <dir>] [--effort xhigh]
+  astra view <session_id|--last> [--full]
+""".strip()
+
+TASK_HELP = """
+usage: astra task "<prompt>" [options]  (stdin is appended if piped)
+options:
+  --cd <dir>                         Working directory (default: current directory)
+  --model <slug>                     Codex model slug (default: gpt-6.3-astra)
+  --effort <level>                   low|medium|high|xhigh|max|ultra|persistent (default: xhigh)
+  --sandbox <mode>                   workspace-write|read-only (default: workspace-write)
+  --worktree                         Execute inside an isolated Codex-managed Git worktree
+  --image <file>                     Attach image file (repeatable)
+  --raw-prompt                       Do not prepend the orchestrator status contract
+  --full                             Print complete response without truncation
+examples:
+  astra task "Fix multi-turn clue anchor matching in src/engine/scorer.ts" --cd ~/project
+  cat spec.md | astra task "Implement Part 1 from stdin spec" --worktree
+""".strip()
+
+REVIEW_HELP = """
+usage: astra review ["<prompt>"] [options]
+options:
+  --cd <dir>                         Repository directory (default: current directory)
+  --uncommitted                      Review staged, unstaged, and untracked changes
+  --base <branch>                    Review changes against base branch (e.g. main)
+  --commit <sha>                     Review changes introduced by a specific commit
+  --model <slug>                     Codex model slug (default: gpt-6.3-astra)
+  --effort <level>                   low|medium|high|xhigh|max|ultra (default: xhigh)
+  --full                             Print complete review output without truncation
+examples:
+  astra review --uncommitted --cd ~/project
+  astra review "Focus on race conditions and SQL LIMIT filtering" --base main
+""".strip()
+
+RESUME_HELP = """
+usage: astra resume <session_id|--last> "<prompt>" [options]
+options:
+  --cd <dir>                         Working directory (default: current directory)
+  --model <slug>                     Codex model slug (default: gpt-6.3-astra)
+  --effort <level>                   low|medium|high|xhigh|max|ultra|persistent (default: xhigh)
+  --image <file>                     Attach image file (repeatable)
+  --full                             Print complete response without truncation
+examples:
+  astra resume 019b2f4a-1234-7000-8000-abcdef123456 "User picked Option A: 0 candles burned."
+  astra resume --last "Mirror the same check in revealSession at line 1220."
+""".strip()
+
+VIEW_HELP = """
+usage: astra view <session_id|--last> [--full]
+options:
+  --full                             Print complete cached response without truncation
+examples:
+  astra view --last --full
+""".strip()
+
+
+def cmd_home() -> None:
+    exe = collapse_home(str(pathlib.Path(__file__).resolve()))
+    codex_bin = find_codex()
+    sys.stdout.write(f"bin: {exe}\n")
+    sys.stdout.write("description: Orchestrate OpenAI Codex (gpt-6.3-astra) coding tasks, cold reviews, and resumable threads\n")
+    if not codex_bin:
+        sys.stdout.write("codex_cli: missing\n")
+        sys.stdout.write("help[1]:\n  Install OpenAI Codex CLI (`npm i -g @openai/codex`) and run `codex login`\n")
+        return
+
+    ok, status_line = check_auth(codex_bin)
+    eff_model, model_note = resolve_cached_default_model(DEFAULT_MODEL, explicit_model=False)
+    sys.stdout.write(f"auth: {status_line}\n")
+    if model_note:
+        sys.stdout.write(f"active_model: {eff_model} ({model_note})\n")
+    else:
+        sys.stdout.write(f"active_model: {eff_model}\n")
+    sys.stdout.write(f"default_effort: {DEFAULT_EFFORT} (overrides ambient persistent mode unless --effort persistent is passed)\n")
+    sessions = recent_sessions(5)
+    if sessions:
+        sys.stdout.write(f"recent_sessions[{len(sessions)}]{{id,updated_at,title}}:\n")
+        for s in sessions:
+            title = s["title"][:70]
+            sys.stdout.write(f'  {s["id"]},{s["updated_at"]},"{title}"\n')
+    else:
+        sys.stdout.write("recent_sessions: 0 saved Codex sessions found\n")
+
+    if not ok:
+        sys.stdout.write("help[1]:\n  Run `codex login` (or `codex login --device-auth` on remote hosts) to authenticate ChatGPT\n")
+    else:
+        sys.stdout.write(
+            "help[3]:\n"
+            '  Run `astra task "<spec>" --cd <repo>` to delegate a surgical coding slice to gpt-6.3-astra\n'
+            "  Run `astra review --uncommitted --cd <repo>` for a cold adversarial diff audit\n"
+            '  Run `astra resume <session_id> "<answer>"` to continue an existing Astra thread\n'
+        )
+
+
+def parse_and_run_task(args: list[str]) -> None:
+    if "--help" in args or "-h" in args:
+        sys.stdout.write(TASK_HELP + "\n")
+        return
+
+    cwd = os.getcwd()
+    model = DEFAULT_MODEL
+    explicit_model = False
+    effort = DEFAULT_EFFORT
+    sandbox = "workspace-write"
+    worktree = False
+    raw_prompt = False
+    full = False
+    images: list[str] = []
+    positionals: list[str] = []
+
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--cd":
+            if i + 1 >= len(args):
+                fail_usage("--cd requires a directory path", TASK_HELP)
+            cwd = os.path.expanduser(args[i + 1])
+            i += 2
+        elif a == "--model":
+            if i + 1 >= len(args):
+                fail_usage("--model requires a model slug", TASK_HELP)
+            model = args[i + 1]
+            explicit_model = True
+            i += 2
+        elif a == "--effort":
+            if i + 1 >= len(args):
+                fail_usage("--effort requires a value", TASK_HELP)
+            effort = args[i + 1]
+            if effort not in VALID_EFFORTS:
+                fail_usage(f"invalid --effort '{effort}' (valid: {', '.join(VALID_EFFORTS)})", TASK_HELP)
+            i += 2
+        elif a == "--sandbox":
+            if i + 1 >= len(args):
+                fail_usage("--sandbox requires workspace-write or read-only", TASK_HELP)
+            sandbox = args[i + 1]
+            if sandbox not in VALID_SANDBOXES:
+                fail_usage(f"invalid --sandbox '{sandbox}' (valid: {', '.join(VALID_SANDBOXES)})", TASK_HELP)
+            i += 2
+        elif a == "--worktree":
+            worktree = True
+            i += 1
+        elif a == "--image":
+            if i + 1 >= len(args):
+                fail_usage("--image requires a file path", TASK_HELP)
+            images.append(os.path.expanduser(args[i + 1]))
+            i += 2
+        elif a == "--raw-prompt":
+            raw_prompt = True
+            i += 1
+        elif a == "--full":
+            full = True
+            i += 1
+        elif a.startswith("-"):
+            fail_usage(f"unknown flag {a} for `task`", TASK_HELP)
+        else:
+            positionals.append(a)
+            i += 1
+
+    stdin_data = ""
+    if not sys.stdin.isatty():
+        stdin_data = sys.stdin.read().strip()
+
+    prompt_text = " ".join(positionals).strip()
+    if not prompt_text and not stdin_data:
+        fail_usage("a task prompt is required (pass as argument or via stdin)", TASK_HELP)
+
+    if not os.path.isdir(cwd):
+        fail_runtime(f"working directory does not exist: {cwd}", "Pass an existing directory to `--cd <dir>`")
+
+    codex_bin = find_codex()
+    if not codex_bin:
+        fail_runtime("codex CLI is not installed on PATH", "Install `@openai/codex` and run `codex login`")
+    ok, auth_msg = check_auth(codex_bin)
+    if not ok:
+        fail_runtime(f"Codex is not authenticated ({auth_msg})", "Run `codex login` in Antigravity terminal")
+
+    combined_prompt = prompt_text
+    if stdin_data:
+        combined_prompt = f"{prompt_text}\n\n<context>\n{stdin_data}\n</context>" if prompt_text else stdin_data
+    if not raw_prompt:
+        combined_prompt = f"{ORCHESTRATION_CONTRACT}\n\n[TASK]\n{combined_prompt}"
+
+    model, _ = resolve_cached_default_model(model, explicit_model)
+
+    with tempfile.TemporaryDirectory(prefix="astra-") as tmpdir:
+        last_file = pathlib.Path(tmpdir) / "last_message.txt"
+
+        def exec_once(target_model: str) -> tuple[subprocess.CompletedProcess, str, str, str]:
+            eff = clamp_effort_for_model(target_model, effort)
+            if last_file.exists():
+                last_file.unlink()
+            cmd = [
+                codex_bin,
+                "exec",
+                "-m",
+                target_model,
+                "-c",
+                f'model_reasoning_effort="{eff}"',
+                "-s",
+                sandbox,
+                "--skip-git-repo-check",
+                "--json",
+                "-o",
+                str(last_file),
+            ]
+            if worktree:
+                cmd.append("--worktree")
+            for img in images:
+                cmd.extend(["-i", img])
+            cmd.append("-")
+            p = subprocess.run(cmd, input=combined_prompt, cwd=cwd, capture_output=True, text=True)
+            sid, fmsg = extract_session_and_message(p.stdout or "", last_file)
+            return p, sid, fmsg, eff
+
+        proc, session_id, final_msg, used_effort = exec_once(model)
+        if (
+            proc.returncode != 0
+            and not explicit_model
+            and model != FALLBACK_MODEL
+            and is_tier_unsupported_error(final_msg, proc.stdout or "", proc.stderr or "")
+        ):
+            record_tier_fallback(FALLBACK_MODEL)
+            model = FALLBACK_MODEL
+            proc, session_id, final_msg, used_effort = exec_once(model)
+
+        status = detect_status(final_msg, proc.returncode)
+        payload = {
+            "mode": "task",
+            "status": status,
+            "session_id": session_id,
+            "model": model,
+            "effort": used_effort,
+            "cwd": cwd,
+            "message": final_msg,
+            "returncode": proc.returncode,
+        }
+        save_cached_output(session_id or "last", payload)
+        emit_run_result(
+            mode="task",
+            session_id=session_id,
+            status=status,
+            model=model,
+            effort=used_effort,
+            cwd=cwd,
+            message=final_msg,
+            full=full,
+            stderr_tail=(proc.stderr or "").strip(),
+        )
+        if status == "error":
+            sys.exit(1)
+
+
+def run_review(args: list[str]) -> None:
+    if "--help" in args or "-h" in args:
+        sys.stdout.write(REVIEW_HELP + "\n")
+        return
+
+    cwd = os.getcwd()
+    model = DEFAULT_MODEL
+    explicit_model = False
+    effort = DEFAULT_EFFORT
+    uncommitted = False
+    base_branch = ""
+    commit_sha = ""
+    full = False
+    positionals: list[str] = []
+
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--cd":
+            if i + 1 >= len(args):
+                fail_usage("--cd requires a directory path", REVIEW_HELP)
+            cwd = os.path.expanduser(args[i + 1])
+            i += 2
+        elif a == "--model":
+            if i + 1 >= len(args):
+                fail_usage("--model requires a model slug", REVIEW_HELP)
+            model = args[i + 1]
+            explicit_model = True
+            i += 2
+        elif a == "--effort":
+            if i + 1 >= len(args):
+                fail_usage("--effort requires a value", REVIEW_HELP)
+            effort = args[i + 1]
+            if effort not in VALID_EFFORTS:
+                fail_usage(f"invalid --effort '{effort}' (valid: {', '.join(VALID_EFFORTS)})", REVIEW_HELP)
+            i += 2
+        elif a == "--uncommitted":
+            uncommitted = True
+            i += 1
+        elif a == "--base":
+            if i + 1 >= len(args):
+                fail_usage("--base requires a branch name", REVIEW_HELP)
+            base_branch = args[i + 1]
+            i += 2
+        elif a == "--commit":
+            if i + 1 >= len(args):
+                fail_usage("--commit requires a commit SHA", REVIEW_HELP)
+            commit_sha = args[i + 1]
+            i += 2
+        elif a == "--full":
+            full = True
+            i += 1
+        elif a.startswith("-"):
+            fail_usage(f"unknown flag {a} for `review`", REVIEW_HELP)
+        else:
+            positionals.append(a)
+            i += 1
+
+    scopes_chosen = sum([1 if uncommitted else 0, 1 if base_branch else 0, 1 if commit_sha else 0])
+    if scopes_chosen > 1:
+        fail_usage("choose at most one of --uncommitted, --base <branch>, or --commit <sha>", REVIEW_HELP)
+    if scopes_chosen == 0 and not positionals:
+        uncommitted = True
+
+    if not os.path.isdir(cwd):
+        fail_runtime(f"working directory does not exist: {cwd}", "Pass an existing directory to `--cd <dir>`")
+
+    codex_bin = find_codex()
+    if not codex_bin:
+        fail_runtime("codex CLI is not installed on PATH", "Install `@openai/codex` and run `codex login`")
+    ok, auth_msg = check_auth(codex_bin)
+    if not ok:
+        fail_runtime(f"Codex is not authenticated ({auth_msg})", "Run `codex login` in Antigravity terminal")
+
+    prompt_text = " ".join(positionals).strip()
+    model, _ = resolve_cached_default_model(model, explicit_model)
+
+    with tempfile.TemporaryDirectory(prefix="astra-rev-") as tmpdir:
+        last_file = pathlib.Path(tmpdir) / "last_message.txt"
+
+        def exec_review_once(target_model: str) -> tuple[subprocess.CompletedProcess, str, str, str]:
+            eff = clamp_effort_for_model(target_model, effort)
+            if last_file.exists():
+                last_file.unlink()
+            if prompt_text and scopes_chosen > 0:
+                scope_desc = (
+                    "staged, unstaged, and untracked changes (`git status` / `git diff`)"
+                    if uncommitted
+                    else (f"changes against base branch `{base_branch}` (`git diff {base_branch}...HEAD`)" if base_branch else f"commit `{commit_sha}` (`git show {commit_sha}`)")
+                )
+                review_prompt = (
+                    "Perform a cold, unbiased adversarial code review of "
+                    f"{scope_desc}.\nFocus instructions: {prompt_text}\n"
+                    "Report only concrete bugs, regressions, security/privacy leaks, or missing edge-case tests with exact file:line citations. "
+                    "If clean, state `VERDICT: CLEAN`."
+                )
+                cmd = [
+                    codex_bin,
+                    "exec",
+                    "-m",
+                    target_model,
+                    "-c",
+                    f'model_reasoning_effort="{eff}"',
+                    "-s",
+                    "read-only",
+                    "--json",
+                    "-o",
+                    str(last_file),
+                    "-",
+                ]
+                p = subprocess.run(cmd, input=review_prompt, cwd=cwd, capture_output=True, text=True)
+            else:
+                cmd = [
+                    codex_bin,
+                    "exec",
+                    "review",
+                    "-m",
+                    target_model,
+                    "-c",
+                    f'model_reasoning_effort="{eff}"',
+                    "--json",
+                    "-o",
+                    str(last_file),
+                ]
+                if uncommitted:
+                    cmd.append("--uncommitted")
+                elif base_branch:
+                    cmd.extend(["--base", base_branch])
+                elif commit_sha:
+                    cmd.extend(["--commit", commit_sha])
+                if prompt_text:
+                    cmd.append(prompt_text)
+                p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+            sid, fmsg = extract_session_and_message(p.stdout or "", last_file)
+            return p, sid, fmsg, eff
+
+        proc, session_id, final_msg, used_effort = exec_review_once(model)
+        if (
+            proc.returncode != 0
+            and not explicit_model
+            and model != FALLBACK_MODEL
+            and is_tier_unsupported_error(final_msg, proc.stdout or "", proc.stderr or "")
+        ):
+            record_tier_fallback(FALLBACK_MODEL)
+            model = FALLBACK_MODEL
+            proc, session_id, final_msg, used_effort = exec_review_once(model)
+
+        status = "error" if proc.returncode != 0 and not final_msg else "done"
+        payload = {
+            "mode": "review",
+            "status": status,
+            "session_id": session_id,
+            "model": model,
+            "effort": used_effort,
+            "cwd": cwd,
+            "message": final_msg,
+            "returncode": proc.returncode,
+        }
+        save_cached_output(session_id or "last", payload)
+        emit_run_result(
+            mode="review",
+            session_id=session_id,
+            status=status,
+            model=model,
+            effort=used_effort,
+            cwd=cwd,
+            message=final_msg,
+            full=full,
+            stderr_tail=(proc.stderr or "").strip(),
+        )
+        if status == "error":
+            sys.exit(1)
+
+
+def run_resume(args: list[str]) -> None:
+    if "--help" in args or "-h" in args:
+        sys.stdout.write(RESUME_HELP + "\n")
+        return
+
+    cwd = os.getcwd()
+    model = DEFAULT_MODEL
+    explicit_model = False
+    effort = DEFAULT_EFFORT
+    use_last = False
+    full = False
+    raw_prompt = False
+    images: list[str] = []
+    positionals: list[str] = []
+
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--cd":
+            if i + 1 >= len(args):
+                fail_usage("--cd requires a directory path", RESUME_HELP)
+            cwd = os.path.expanduser(args[i + 1])
+            i += 2
+        elif a == "--model":
+            if i + 1 >= len(args):
+                fail_usage("--model requires a model slug", RESUME_HELP)
+            model = args[i + 1]
+            explicit_model = True
+            i += 2
+        elif a == "--effort":
+            if i + 1 >= len(args):
+                fail_usage("--effort requires a value", RESUME_HELP)
+            effort = args[i + 1]
+            if effort not in VALID_EFFORTS:
+                fail_usage(f"invalid --effort '{effort}' (valid: {', '.join(VALID_EFFORTS)})", RESUME_HELP)
+            i += 2
+        elif a == "--image":
+            if i + 1 >= len(args):
+                fail_usage("--image requires a file path", RESUME_HELP)
+            images.append(os.path.expanduser(args[i + 1]))
+            i += 2
+        elif a == "--last":
+            use_last = True
+            i += 1
+        elif a == "--raw-prompt":
+            raw_prompt = True
+            i += 1
+        elif a == "--full":
+            full = True
+            i += 1
+        elif a.startswith("-"):
+            fail_usage(f"unknown flag {a} for `resume`", RESUME_HELP)
+        else:
+            positionals.append(a)
+            i += 1
+
+    stdin_data = ""
+    if not sys.stdin.isatty():
+        stdin_data = sys.stdin.read().strip()
+
+    target_session = ""
+    if use_last:
+        prompt_text = " ".join(positionals).strip()
+    else:
+        if not positionals:
+            fail_usage("session_id (or --last) and follow-up prompt are required", RESUME_HELP)
+        target_session = positionals[0]
+        prompt_text = " ".join(positionals[1:]).strip()
+
+    if stdin_data:
+        prompt_text = f"{prompt_text}\n\n<context>\n{stdin_data}\n</context>" if prompt_text else stdin_data
+    if not prompt_text:
+        fail_usage("a follow-up prompt is required when resuming a session", RESUME_HELP)
+
+    if not raw_prompt:
+        prompt_text = (
+            f"{prompt_text}\n\n"
+            "(Reminder: begin your final reply with `DONE:`, `NEEDS_INPUT:`, `NEEDS_CONTEXT:`, or `BLOCKED:`.)"
+        )
+
+    codex_bin = find_codex()
+    if not codex_bin:
+        fail_runtime("codex CLI is not installed on PATH", "Install `@openai/codex` and run `codex login`")
+    ok, auth_msg = check_auth(codex_bin)
+    if not ok:
+        fail_runtime(f"Codex is not authenticated ({auth_msg})", "Run `codex login` in Antigravity terminal")
+
+    model, _ = resolve_cached_default_model(model, explicit_model)
+
+    with tempfile.TemporaryDirectory(prefix="astra-res-") as tmpdir:
+        last_file = pathlib.Path(tmpdir) / "last_message.txt"
+
+        def exec_resume_once(target_model: str) -> tuple[subprocess.CompletedProcess, str, str, str]:
+            eff = clamp_effort_for_model(target_model, effort)
+            if last_file.exists():
+                last_file.unlink()
+            cmd = [
+                codex_bin,
+                "exec",
+                "resume",
+                "-m",
+                target_model,
+                "-c",
+                f'model_reasoning_effort="{eff}"',
+                "--skip-git-repo-check",
+                "--json",
+                "-o",
+                str(last_file),
+            ]
+            for img in images:
+                cmd.extend(["-i", img])
+            if use_last:
+                cmd.append("--last")
+            else:
+                cmd.append(target_session)
+            cmd.append("-")
+            p = subprocess.run(cmd, input=prompt_text, cwd=cwd, capture_output=True, text=True)
+            sid, fmsg = extract_session_and_message(p.stdout or "", last_file)
+            return p, sid, fmsg, eff
+
+        proc, session_id, final_msg, used_effort = exec_resume_once(model)
+        if (
+            proc.returncode != 0
+            and not explicit_model
+            and model != FALLBACK_MODEL
+            and is_tier_unsupported_error(final_msg, proc.stdout or "", proc.stderr or "")
+        ):
+            record_tier_fallback(FALLBACK_MODEL)
+            model = FALLBACK_MODEL
+            proc, session_id, final_msg, used_effort = exec_resume_once(model)
+
+        effective_id = session_id or target_session
+        status = detect_status(final_msg, proc.returncode)
+        payload = {
+            "mode": "resume",
+            "status": status,
+            "session_id": effective_id,
+            "model": model,
+            "effort": used_effort,
+            "cwd": cwd,
+            "message": final_msg,
+            "returncode": proc.returncode,
+        }
+        save_cached_output(effective_id or "last", payload)
+        emit_run_result(
+            mode="resume",
+            session_id=effective_id,
+            status=status,
+            model=model,
+            effort=used_effort,
+            cwd=cwd,
+            message=final_msg,
+            full=full,
+            stderr_tail=(proc.stderr or "").strip(),
+        )
+        if status == "error":
+            sys.exit(1)
+
+
+def run_view(args: list[str]) -> None:
+    if "--help" in args or "-h" in args:
+        sys.stdout.write(VIEW_HELP + "\n")
+        return
+
+    full = False
+    use_last = False
+    positionals: list[str] = []
+    for a in args:
+        if a == "--full":
+            full = True
+        elif a == "--last":
+            use_last = True
+        elif a.startswith("-"):
+            fail_usage(f"unknown flag {a} for `view`", VIEW_HELP)
+        else:
+            positionals.append(a)
+
+    cache_dir = state_cache_dir()
+    if use_last or not positionals:
+        target_file = cache_dir / "last.json"
+    else:
+        safe_id = re.sub(r"[^a-zA-Z0-9_.-]", "_", positionals[0])
+        target_file = cache_dir / f"{safe_id}.json"
+
+    if not target_file.is_file():
+        fail_runtime(
+            "no cached Astra run output found for that session",
+            "Run `astra` to see recent sessions or `astra resume <session_id> \"Summarize your current state\"`",
+        )
+
+    data = json.loads(target_file.read_text(encoding="utf-8"))
+    emit_run_result(
+        mode=data.get("mode", "view"),
+        session_id=data.get("session_id", ""),
+        status=data.get("status", "done"),
+        model=data.get("model", DEFAULT_MODEL),
+        effort=data.get("effort", DEFAULT_EFFORT),
+        cwd=data.get("cwd", os.getcwd()),
+        message=data.get("message", ""),
+        full=full,
+    )
+
+
+def main() -> None:
+    argv = sys.argv[1:]
+    if not argv:
+        cmd_home()
+        return
+    sub = argv[0]
+    rest = argv[1:]
+    if sub in ("-h", "--help", "help"):
+        cmd_home()
+        sys.stdout.write("\n" + HOME_HELP + "\n")
+        return
+    if sub == "task":
+        parse_and_run_task(rest)
+    elif sub == "review":
+        run_review(rest)
+    elif sub == "resume":
+        run_resume(rest)
+    elif sub == "view":
+        run_view(rest)
+    else:
+        fail_usage(f"unknown subcommand '{sub}' (valid: task, review, resume, view)", HOME_HELP)
+
+
+if __name__ == "__main__":
+    main()

@@ -309,6 +309,10 @@ install_antigravity() {
     echo "  [ok] Installed to $dst (without agy CLI)"
   fi
   write_model_rule "$HOME/.gemini/config/plugins/pstack/rules/pstack-models.md" antigravity
+  if [ -d "$KIT_DIR/custom-skills" ]; then
+    link_dir_entries "$KIT_DIR/custom-skills" "$HOME/.gemini/config/skills"
+    echo "  [ok] Linked custom skills into $HOME/.gemini/config/skills"
+  fi
 }
 
 install_claude() {
@@ -330,6 +334,18 @@ install_claude() {
     echo "  [ok] Linked skills and agents into $HOME/.claude/{skills,agents}"
   fi
   write_model_rule "$HOME/.claude/rules/pstack-models.md" claude
+  if [ -d "$KIT_DIR/custom-skills" ]; then
+    link_dir_entries "$KIT_DIR/custom-skills" "$HOME/.claude/skills"
+    echo "  [ok] Linked custom skills into $HOME/.claude/skills"
+  fi
+}
+
+install_custom_bins() {
+  if [ -x "$KIT_DIR/custom-skills/astra-orchestrator/scripts/astra" ]; then
+    mkdir -p "$HOME/.local/bin"
+    ln -sf "$KIT_DIR/custom-skills/astra-orchestrator/scripts/astra" "$HOME/.local/bin/astra"
+    echo "  [ok] Linked CLI helper: $HOME/.local/bin/astra"
+  fi
 }
 
 install_codex() {
@@ -379,6 +395,9 @@ fi
 
 [ "$DO_ANTIGRAVITY" -eq 1 ] && install_antigravity
 [ "$DO_CLAUDE" -eq 1 ] && install_claude
+if [ "$DO_ANTIGRAVITY" -eq 1 ] || [ "$DO_CLAUDE" -eq 1 ]; then
+  install_custom_bins
+fi
 [ "$DO_CODEX" -eq 1 ] && install_codex
 [ "$DO_CURSOR" -eq 1 ] && install_cursor
 apply_hygiene
