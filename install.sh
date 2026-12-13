@@ -436,6 +436,31 @@ if [ "$EXPLICIT_TARGET" -eq 0 ]; then
   fi
 fi
 
+install_hyperframes_skills() {
+  if [ "$NO_PULL" -eq 1 ] && [ ! -d "$HOME/.agents/skills/hyperframes" ]; then
+    return 0
+  fi
+  if [ ! -d "$HOME/.agents/skills/hyperframes" ] && have git; then
+    echo "==> Installing HyperFrames skills globally from heygen-com/hyperframes..."
+    hf_tmp="$(mktemp -d)"
+    if git clone --depth 1 https://github.com/heygen-com/hyperframes.git "$hf_tmp" >/dev/null 2>&1; then
+      mkdir -p "$HOME/.agents/skills"
+      for s in "$hf_tmp"/skills/*; do
+        [ -d "$s" ] || continue
+        cp -R "$s" "$HOME/.agents/skills/$(basename "$s")"
+      done
+      echo "  [ok] Installed HyperFrames skills into $HOME/.agents/skills"
+    fi
+    rm -rf "$hf_tmp"
+  fi
+  for s in hyperframes hyperframes-cli hyperframes-registry media-use reverse-any-video style-sampling figma slideshow remotion-to-hyperframes; do
+    [ -d "$HOME/.agents/skills/$s" ] || continue
+    [ "$DO_ANTIGRAVITY" -eq 1 ] && mkdir -p "$HOME/.gemini/config/skills" && ln -sfn "$HOME/.agents/skills/$s" "$HOME/.gemini/config/skills/$s"
+    [ "$DO_CODEX" -eq 1 ] && mkdir -p "$HOME/.codex/skills" && ln -sfn "$HOME/.agents/skills/$s" "$HOME/.codex/skills/$s"
+    [ "$DO_CLAUDE" -eq 1 ] && mkdir -p "$HOME/.claude/skills" && ln -sfn "$HOME/.agents/skills/$s" "$HOME/.claude/skills/$s"
+  done
+}
+
 [ "$DO_ANTIGRAVITY" -eq 1 ] && install_antigravity
 [ "$DO_CLAUDE" -eq 1 ] && install_claude
 if [ "$DO_ANTIGRAVITY" -eq 1 ] || [ "$DO_CLAUDE" -eq 1 ]; then
@@ -443,6 +468,7 @@ if [ "$DO_ANTIGRAVITY" -eq 1 ] || [ "$DO_CLAUDE" -eq 1 ]; then
 fi
 [ "$DO_CODEX" -eq 1 ] && install_codex
 [ "$DO_CURSOR" -eq 1 ] && install_cursor
+install_hyperframes_skills
 apply_hygiene
 
 echo ""
