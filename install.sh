@@ -304,16 +304,30 @@ PY
 }
 
 ensure_antigravity_routing_rule() {
-  # Retire any managed astra-routing footer block and trim trailing blank lines.
+  # Retire legacy astra-routing blocks, replace any prior review-gate block idempotently,
+  # and append the local-only Cross-Model Review Gate for Antigravity.
   awk '
     /<!-- agent-kit:astra-routing:start -->/ { skip=1; next }
     /<!-- agent-kit:astra-routing:end -->/ { skip=0; next }
+    /<!-- agent-kit:astra-review-gate:start -->/ { skip=1; next }
+    /<!-- agent-kit:astra-review-gate:end -->/ { skip=0; next }
     !skip { lines[++n] = $0 }
     END {
       while (n > 0 && lines[n] ~ /^[[:space:]]*$/) n--
       for (i = 1; i <= n; i++) print lines[i]
     }
   ' "$1"
+  cat <<'EOF'
+
+<!-- agent-kit:astra-review-gate:start -->
+# Cross-Model Review Gate (Local Astra Only)
+
+- **Gemini builds directly:** Write code, UI, and tests directly in the active model; never delegate coding to `astra task` unless the user explicitly asks.
+- **Local Astra review (once per PR, max 2):** Before pushing/deploying any non-trivial change (`> 10` lines or backend/money/auth/UI logic; skip typo/doc tweaks and never review per intermediate slice), run `~/.local/bin/astra review --uncommitted --intent "<goal & invariants>"` (or `--base main`).
+- **Hard cap = 2 & S0/S1 cutoff:** If `VERDICT: CLEAN`, push and merge on green CI (`1` check). If `VERDICT: ISSUES_FOUND`, verify findings, fix proven S0/S1 bugs (real user/UI/deploy/money/data/role/PII/single-fault defects; log synthetic simultaneous multi-fault races or style nits as S2), and run at most `1` confirmation `astra review`. Fix any proven S0/S1 from Check #2 and ship - never auto-loop into Check #3 (stop and ask the user if P0 doubt remains).
+- **Zero GitHub Codex credits & zero stacked reviewers:** Never comment `@codex review` or `@codex security review` on GitHub PRs, and never stack duplicate Gemini cold-auditor subagents alongside `astra review`.
+<!-- agent-kit:astra-review-gate:end -->
+EOF
 }
 
 claude_harness_notes() {

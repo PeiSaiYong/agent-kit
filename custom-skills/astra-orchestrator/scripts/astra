@@ -538,14 +538,14 @@ def build_cold_review_prompt(scope_desc: str, intent_text: str = "", focus_text:
     intent_block = f"Intent & Non-Negotiable Constraints:\n{intent_text}\n\n" if intent_text else ""
     focus_block = f"Focus instructions:\n{focus_text}\n\n" if focus_text else ""
     return (
-        "Perform a cold, evidence-grounded adversarial code review of "
+        "Perform an independent, cold, evidence-grounded code review of "
         f"{scope_desc}, reading surrounding full function/file context before flagging any delta.\n\n"
         f"{intent_block}{focus_block}"
         "Rules:\n"
-        "1. Report ONLY concrete S0/S1 behavioral bugs, regressions, race conditions, security/privacy leaks, or violated constraints.\n"
+        "1. Report ONLY concrete S0/S1 defects: real user or UI breakages, build/deploy failures, wrong money/unit calculations, authorization/role/PII leaks, data corruption, single-fault error bugs, or violated constraints.\n"
         "2. Flag any unverified third-party CLI/config flags or test-example overfitting (hardcoded sample words instead of domain rules) as S1.\n"
         "3. For every finding, include exact `file:line`, severity (`S0` or `S1`), and the concrete triggering input/state or reproducible command that breaks the code.\n"
-        "4. Omit subjective style, naming, formatting, or hypothetical future-change nitpicks.\n"
+        "4. Do NOT escalate synthetic compound multi-fault outage permutations (2+ simultaneous unrelated infrastructure failures), hypothetical future changes, or subjective style/naming nitpicks to S0/S1 (omit them or note briefly as non-blocking S2).\n"
         "5. End your review with `VERDICT: CLEAN` if zero S0/S1 defects survive verification, or `VERDICT: ISSUES_FOUND` if one or more S0/S1 defects exist."
     )
 
@@ -872,7 +872,7 @@ def cmd_home() -> None:
         sys.stdout.write(
             "help[4]:\n"
             '  Run `astra task "<spec>" --verify "<test-cmd>" --cd <repo>` to delegate with closed-loop verify + cold review\n'
-            "  Run `astra review --uncommitted --cd <repo>` for a standalone cold adversarial diff audit\n"
+            "  Run `astra review --uncommitted --cd <repo>` for an independent local cold diff review\n"
             '  Run `astra resume <session_id> "<answer>"` to continue an existing thread\n'
             "  Run `astra stats` to inspect gate self-heal rate and orchestrator token efficiency\n"
         )
@@ -1224,7 +1224,7 @@ def parse_and_run_task(args: list[str]) -> None:
                         break
                     rounds_used += 1
                     fix_prompt = (
-                        "A cold adversarial review found S0/S1 issues in your uncommitted diff. "
+                        "An independent cold review found S0/S1 issues in your uncommitted diff. "
                         "Verify each finding against full file context (fix real bugs and add/update regression tests; "
                         "push back briefly if a finding is false), ensure verification passes, and begin your reply with DONE:.\n\n"
                         f"{rev_msg}"

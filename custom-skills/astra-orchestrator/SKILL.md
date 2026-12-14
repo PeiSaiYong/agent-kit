@@ -1,24 +1,29 @@
 ---
 name: astra-orchestrator
 description: >-
-  On-demand CLI bridge (`~/.local/bin/astra`) for explicitly requested OpenAI Codex CLI tasks,
-  adversarial cold diff audits (`astra review`), and token telemetry (`astra stats`). Activate ONLY
-  when the user explicitly asks to use `astra` or run a cold Codex review; never auto-route normal
-  coding, UI/UX, refactors, or bug fixes out of the active session model.
+  Local cross-model cold reviewer (`~/.local/bin/astra review`), token telemetry (`astra stats`),
+  and opt-in Codex CLI bridge (`astra task`). Gemini writes code directly; use local `astra review`
+  as the 1-to-2-check pre-PR review gate (subscription usage, zero GitHub Codex credits) and invoke
+  `astra task` only when the user explicitly requests Codex coding delegation.
 ---
 
-# On-Demand Astra CLI (`astra review`, `astra stats`, and Explicit Codex Delegation)
+# Local Astra Cold Reviewer (`astra review`, `astra stats`, and Opt-In `astra task`)
 
-> **Activation Rule:** Do **not** automatically route normal coding, UI/UX, refactoring, or bug-fix work to `astra task`, and do **not** enforce any `<= 5`-line direct-edit cap. Edit files and run tests directly in the active session model by default. Use `~/.local/bin/astra` **only** when the user explicitly asks to delegate a task to `astra` / Codex CLI, run an adversarial cold diff review (`astra review`), or inspect Codex token telemetry (`astra stats`).
+> **Operating Model:** Write all code, UI/UX, refactors, and tests directly in the active session model (never auto-route coding to `astra task` unless the user explicitly asks). Use local `~/.local/bin/astra review` once per PR (max `2` checks total) so every non-trivial change gets independent cross-model review using local Codex subscription usage (`0` GitHub Codex credits). Never post `@codex review` or `@codex security review` on GitHub PRs.
 
 `astra` is **100% model-agnostic**: by default (`--model inherit`), it omits `-m` so Codex CLI automatically runs whatever flagship model is configured as default (or set in `~/.codex/config.toml`), and it never caps reasoning effort by model name prefix.
 
-## 1. When Explicitly Invoked: Workflow & Anti-Waste Rules
+## 1. Local Cold Review Gate & Opt-In Delegation Rules
 
-1. **On-Demand Cold Review or Explicit Builder Delegation:**
-   - **Adversarial Cold Diff Review (`astra review`):** Run `~/.local/bin/astra review --base main --intent "<goal & invariants>"` (or `--uncommitted`) before a PR or high-risk release when requested.
-   - **Closed-Loop `Build -> Verify -> Cold Review -> Auto-Fix` Gate (when `astra task` is explicitly requested):** On any `workspace-write` coding task delegated to `astra`, pass `--verify "<fast-test-cmd>"` (e.g. `--verify "npm run typecheck && npx vitest run && npm run build"`). Inside one single `astra task` invocation, `scripts/astra` runs the builder, executes `--verify`, spawns a cold read-only review against the uncommitted diff, and auto-resumes for up to `2` fix rounds until `--verify` passes and cold review returns `VERDICT: CLEAN`.
-2. **Caller Responsibilities (when invoking `astra`):**
+1. **Primary Role - Local Cold Diff Review (`astra review`, max 2 per PR):**
+   - **When to run:** Once per PR before pushing or deploying any non-trivial change (`> 10` lines or any backend, money, auth, or UI logic). Skip tiny typo/doc tweaks and never run AI reviews per intermediate slice (run fast local tests only between slices).
+   - **Check #1:** Run `~/.local/bin/astra review --uncommitted --intent "<goal & invariants>" --cd "$repo"` (or `--base main`).
+   - **S0/S1 vs. S2 cutoff:** Independently verify every finding against real code. Fix proven S0/S1 defects (real user/UI breakages, build/deploy failures, wrong money/unit counts, role/PII leaks, data corruption, or single-fault bugs). Log synthetic simultaneous multi-fault outage races or style nits as non-blocking S2 and ship.
+   - **Check #2 (hard cap = 2):** If Check #1 returns `VERDICT: CLEAN`, push and merge on green CI (`1` check total). If Check #1 had proven S0/S1 fixes, run at most `1` final confirmation `astra review`, fix any proven S0/S1 cited there, re-run tests, and ship. Never auto-loop into Check #3 (if a P0 doubt remains, stop and ask the user).
+   - **Zero GitHub Codex credits & zero stacked reviewers:** Never comment `@codex review` or `@codex security review` on GitHub PRs, and never stack duplicate Gemini cold-auditor subagents alongside `astra review`.
+2. **Opt-In Builder Delegation (`astra task`, explicit user request only):**
+   - On any `workspace-write` coding task explicitly delegated to `astra`, pass `--verify "<fast-test-cmd>"` (e.g. `--verify "npm run typecheck && npx vitest run && npm run build"`). Inside one single `astra task` invocation, `scripts/astra` runs the builder, executes `--verify`, spawns a cold read-only review against the uncommitted diff, and auto-resumes for up to `2` fix rounds until `--verify` passes and cold review returns `VERDICT: CLEAN`.
+3. **Caller Responsibilities (when invoking `astra`):**
    - **Skill Forwarding (`--skill <name>`):** Pass relevant domain skills from `.agents/skills/` or `~/.agents/skills/` (such as `--skill backend-production-seams`).
    - **Zero `astra watch` Polling:** Pass a generous `NotificationTimeoutSeconds` (e.g. `600`) on background `astra task` calls and wait for reactive wakeup. Never poll `astra watch --once` in a loop.
    - **Stay in Execution Phase for Mechanical Fixes:** Do not bounce from execution mode back to plan mode (`enter_plan_mode`) for mechanical test, lint, or CLI-flag fixes.
@@ -69,7 +74,7 @@ Never ask the user to reformat a request.
    - If `status: needs_context` returns, answer repo questions directly via `astra resume "$session_id" "<facts>" --cd "$repo"`.
    - If `status: needs_input` returns, ask the user, then run `astra resume "$session_id" "<user choice>" --cd "$repo"`.
    - Start a **fresh** `astra task` for unrelated new phases so old context stays clean.
-4. **Standalone cold adversarial diff audit (`astra review --intent`):**
+4. **Independent local cold diff review (`astra review --intent`):**
    ```bash
    ~/.local/bin/astra review --uncommitted --intent "<goal & non-negotiables>" --cd "$repo"
    ```
