@@ -19,7 +19,8 @@ description: >-
    - **When to run:** Once per PR before pushing or deploying any non-trivial change (`> 10` lines or any backend, money, auth, or UI logic). Skip tiny typo/doc tweaks and never run AI reviews per intermediate slice (run fast local tests only between slices).
    - **Check #1:** Resolve the binary (`ASTRA_BIN="${ASTRA_BIN:-$HOME/.local/bin/astra}"; [ -x "$ASTRA_BIN" ] || ASTRA_BIN="<this-skill-dir>/scripts/astra"`) and run `"$ASTRA_BIN" review --uncommitted --intent "<goal & invariants>" --cd "$repo"` (or `--base main`).
    - **S0/S1 vs. S2 cutoff:** Independently verify every finding against real code. Fix proven S0/S1 defects (real user/UI breakages, build/deploy failures, wrong money/unit counts, role/PII leaks, data corruption, or single-fault bugs). Log synthetic simultaneous multi-fault outage races or style nits as non-blocking S2 and ship.
-   - **Check #2 (hard cap = 2):** If Check #1 returns `VERDICT: CLEAN`, push and merge on green CI (`1` check total). If Check #1 had proven S0/S1 fixes, run at most `1` final confirmation `astra review`, fix any proven S0/S1 cited there, re-run tests, and ship. Never auto-loop into Check #3 (if a P0 doubt remains, stop and ask the user).
+   - **Check #2 (hard cap = 2, mechanically enforced):** If Check #1 returns `VERDICT: CLEAN`, push and merge on green CI (`1` check total). If Check #1 had proven S0/S1 fixes, run at most `1` final confirmation `astra review`, fix any proven S0/S1 cited there, re-run tests, and ship. On Check #3+ within the active 60m window for the same repo + branch/HEAD, `astra review` refuses to start (`exit 2`, `status: alarm_review_cap_exceeded`) and fires a desktop notification unless `--allow-extra-review` is explicitly passed after user approval.
+   - **Live Watchdog & Telemetry Alarms:** Every `astra review` streams live `--json` + rollout telemetry with a `120s` soft alarm (or `> 10` shell commands, `> 750k` tokens, or any `require_escalated` / Guardian `auto_review` event) and a `180s` hard timeout (`--timeout 180` default). Every `astra` output prints `telemetry: <duration>s | <tokens> tok | <cmds> cmds | <escalations> escalations | review <n>/2`, persists tripped alarms to `~/.codex/tmp/astra-orchestrator/alarms.jsonl`, and surfaces recent alarms at the top of `astra stats`.
    - **Zero GitHub Codex credits & zero stacked reviewers:** Never comment `@codex review` or `@codex security review` on GitHub PRs, and never stack duplicate Gemini cold-auditor subagents alongside `astra review`.
 2. **Opt-In Builder Delegation (`astra task`, explicit user request only):**
    - On any `workspace-write` coding task explicitly delegated to `astra`, pass `--verify "<fast-test-cmd>"` (e.g. `--verify "npm run typecheck && npx vitest run && npm run build"`). Inside one single `astra task` invocation, `scripts/astra` runs the builder, executes `--verify`, spawns a cold read-only review against the uncommitted diff, and auto-resumes for up to `2` fix rounds until `--verify` passes and cold review returns `VERDICT: CLEAN`.
@@ -84,13 +85,14 @@ ASTRA_BIN="${ASTRA_BIN:-$HOME/.local/bin/astra}"
 4. **Independent local cold diff review (`astra review --intent`):**
    ```bash
    "$ASTRA_BIN" review --uncommitted --intent "<goal & non-negotiables>" --cd "$repo"
+   # Optional flags: --timeout 180 (default hard timeout), --allow-extra-review (only after explicit user approval)
    ```
-5. **Measure effectiveness & token efficiency (`astra stats`):**
+5. **Measure effectiveness, alarms & token efficiency (`astra stats`):**
    ```bash
    "$ASTRA_BIN" stats --since 24h
    "$ASTRA_BIN" stats --brain <conversation-id>
    ```
-   Reports First-Wakeup Clean Rate, Internal Self-Heal Rate, Orchestrator New-Compute & Total Tokens per Task, Mid-Execution Cold-Cache Model Switches, and Polling/View Call Waste (grouped dynamically by whatever models appear in logs).
+   Surfaces recent alarms from `~/.codex/tmp/astra-orchestrator/alarms.jsonl` at the top, followed by First-Wakeup Clean Rate, Internal Self-Heal Rate, Orchestrator New-Compute & Total Tokens per Task, Mid-Execution Cold-Cache Model Switches, and Polling/View Call Waste (grouped dynamically by whatever models appear in logs).
 6. **Status, cached output & CLI auto-update:**
    ```bash
    "$ASTRA_BIN"
