@@ -1,0 +1,103 @@
+{
+  "version": 1,
+  "skills": {
+    "autoresearch": {
+      "repoUrl": "https://github.com/Muminur/autoresearch-skill-Andrej-Karpathy.git",
+      "subpath": "",
+      "mode": "dir",
+      "commit": "760eeaafae8f9bf62e260b216f9c57166be4bc6c",
+      "updatedAt": "2026-12-15T07:35:00.000Z"
+    },
+    "opencutaway": {
+      "repoUrl": "https://github.com/PeiSaiYong/opencutaway.git",
+      "subpath": "",
+      "mode": "dir",
+      "commit": "25095c4df5aa792879bf80a57a6928af219a9dd4",
+      "updatedAt": "2026-12-15T07:50:00.000Z"
+    },
+    "url2mcp": {
+      "repoUrl": "https://github.com/PeiSaiYong/url2mcp.git",
+      "subpath": "skills/url2mcp",
+      "mode": "dir",
+      "commit": "3ea04c318ce2516655f89e8e48644bbbbb96afc6",
+      "updatedAt": "2026-12-15T07:50:00.000Z"
+    },
+    "liquid-glass": {
+      "repoUrl": "https://github.com/bilalgursen/liquid-glass.git",
+      "subpath": "skills/liquid-glass",
+      "mode": "dir",
+      "commit": "ce60ac1563d41a28db965233eeb793e6608b7774",
+      "updatedAt": "2026-12-15T08:41:06.975Z"
+    },
+    "langfuse": {
+      "repoUrl": "https://github.com/langfuse/skills.git",
+      "subpath": "skills/langfuse",
+      "mode": "dir",
+      "commit": "e0f01282bbb70308492bbd524fd3b69a9ec90cfd",
+      "updatedAt": "2026-12-15T08:38:39.332Z"
+    },
+    "graphify": {
+      "repoUrl": "https://github.com/safishamsi/graphify.git",
+      "subpath": "graphify/skill-agents.md",
+      "mode": "assembled-file",
+      "commit": "27692ddcecec0e183315329e8f418a7c1ff62244",
+      "updatedAt": "2026-12-15T08:38:40.962Z"
+    },
+    "reverse-engineer-anything": {
+      "repoUrl": "https://github.com/morluto/rea.git",
+      "subpath": ".cursor-plugin/skills/reverse-engineer-anything",
+      "mode": "dir",
+      "commit": "c40ebb5785fe28941905ac9d14d6b84482a15c78",
+      "updatedAt": "2026-12-15T08:41:08.787Z"
+    },
+    "google-agents-cli-adk-code": {
+      "repoUrl": "https://github.com/google/agents-cli.git",
+      "subpath": "skills/google-agents-cli-adk-code",
+      "mode": "dir",
+      "commit": "0a7dacd87a6785c8b842f3edf3110af2bccf256c",
+      "updatedAt": "2026-12-15T08:41:19.897Z"
+    },
+    "google-agents-cli-deploy": {
+      "repoUrl": "https://github.com/google/agents-cli.git",
+      "subpath": "skills/google-agents-cli-deploy",
+      "mode": "dir",
+      "commit": "0a7dacd87a6785c8b842f3edf3110af2bccf256c",
+      "updatedAt": "2026-12-15T08:41:23.336Z"
+    },
+    "google-agents-cli-eval": {
+      "repoUrl": "https://github.com/google/agents-cli.git",
+      "subpath": "skills/google-agents-cli-eval",
+      "mode": "dir",
+      "commit": "0a7dacd87a6785c8b842f3edf3110af2bccf256c",
+      "updatedAt": "2026-12-15T08:41:25.287Z"
+    },
+    "google-agents-cli-observability": {
+      "repoUrl": "https://github.com/google/agents-cli.git",
+      "subpath": "skills/google-agents-cli-observability",
+      "mode": "dir",
+      "commit": "0a7dacd87a6785c8b842f3edf3110af2bccf256c",
+      "updatedAt": "2026-12-15T08:41:28.788Z"
+    },
+    "google-agents-cli-publish": {
+      "repoUrl": "https://github.com/google/agents-cli.git",
+      "subpath": "skills/google-agents-cli-publish",
+      "mode": "dir",
+      "commit": "0a7dacd87a6785c8b842f3edf3110af2bccf256c",
+      "updatedAt": "2026-12-15T08:41:30.805Z"
+    },
+    "google-agents-cli-scaffold": {
+      "repoUrl": "https://github.com/google/agents-cli.git",
+      "subpath": "skills/google-agents-cli-scaffold",
+      "mode": "dir",
+      "commit": "0a7dacd87a6785c8b842f3edf3110af2bccf256c",
+      "updatedAt": "2026-12-15T08:41:32.823Z"
+    },
+    "google-agents-cli-workflow": {
+      "repoUrl": "https://github.com/google/agents-cli.git",
+      "subpath": "skills/google-agents-cli-workflow",
+      "mode": "dir",
+      "commit": "0a7dacd87a6785c8b842f3edf3110af2bccf256c",
+      "updatedAt": "2026-12-15T08:41:35.394Z"
+    }
+  }
+}

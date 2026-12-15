@@ -396,8 +396,8 @@ const BLUE = ['#0b3fb8', '#0a6cff', '#5aa9ff', '#d6e9ff']
 // Press it: the arrow droplet melts into the button and stays merged.
 // "Start over" changes `resetKey`: the droplet splits off again and the label morphs back.
 // Each new label comes in letter by letter.
-// `sweep` is for the one action that changes the whole screen: the page leans in towards the
-// button while the deploy runs, and on the success the wave opens as a ring from the button
+// `sweep` is for the one action that changes the whole screen: on the success the page is drawn
+// a little towards the button and the wave opens as a ring from the button
 // (`from: 'center'`) with the kit's own settings, only its colours turned blue (`colors`).
 // Give it `change` too to turn the page behind the wave; leave `sweep` out for an ordinary action.
 export default function Demo() {
@@ -519,7 +519,7 @@ With `resetAfter={2400}` the droplet splits off again 2.4 seconds after a succes
 
 ## An action that turns the page
 
-Some actions change everything on the screen: Publish, Pay, Sign in. Give that one button `sweep`. The page leans in towards where the wave will come from (the top of the screen, unless `from` says otherwise) for as long as the action runs, the button showing its `pendingLabel` and its spinner meanwhile; when the action succeeds the page is struck further in, a wave of colour crosses the screen, and behind it the success has landed and the page is the next one. The button at the top of this page has it, as a ring opening from under the button (`from: 'center'`) in four blues of its own (`colors`): press Deploy.
+Some actions change everything on the screen: Publish, Pay, Sign in. Give that one button `sweep`. The button shows its `pendingLabel` and its spinner for as long as the action runs; when the action succeeds the page is drawn a little towards where the wave will leave from (the top of the screen, unless `from` says otherwise), a wave of colour crosses the screen, and behind it the success has landed and the page is the next one. The button at the top of this page has it, as a ring opening from under the button (`from: 'center'`) in four blues of its own (`colors`): press Deploy.
 
 ```tsx
 <GlassActionButton
@@ -551,7 +551,7 @@ This is Sweep (`sweepPage` of `glass-sweep.ts`), called from the button: `onActi
 | `resetAfter` | `number` | `0` | Milliseconds before splitting off again after a success. `0` stays merged. |
 | `resetKey` | `unknown` | — | Change it to return to idle: the droplet splits off again. A running action's result is dropped. |
 | `icon` | `ReactNode` | `arrow` | The droplet's idle icon. |
-| `sweep` | `boolean \| { change?: () => unknown; from?: SweepFrom; colors?: string[] \| null; tune?: Partial<typeof SWEEP> }` | `false` | Turns the page on a success: the page leans in towards where the wave will come from while the action runs, then a wave of colour crosses the screen with the success, and what `change` did, behind it. `from`, `colors` and `tune` (numbers of `SWEEP` for this turn alone) as on Sweep. |
+| `sweep` | `boolean \| { change?: () => unknown; from?: SweepFrom; colors?: string[] \| null; tune?: Partial<typeof SWEEP> }` | `false` | Turns the page on a success: when the action is done the page is drawn a little towards where the wave will leave from, then a wave of colour crosses the screen with the success, and what `change` did, behind it. `from`, `colors` and `tune` (numbers of `SWEEP` for this turn alone) as on Sweep. |
 | `material` | `'clear' \| 'tinted'` | `'clear'` | As on GlassButton. |
 | `size` | `'sm' \| 'md' \| 'lg'` | `'md'` | Height 32, 40 or 48 px. |
 | `…rest` | `button attributes` | — | Passed to the `<button>` (not `onClick`: use `onAction`). |
@@ -570,10 +570,10 @@ Source: https://liquidglass.onemorethink.dev/docs/action-button
 > A segmented control whose selection travels as a glass lens.
 
 ```tsx
-import NumberFlow from '@number-flow/react'
 import { useState, useSyncExternalStore } from 'react'
 
 import { GlassTabs } from '@/components/liquid-glass'
+import { GlassCounter } from '@/components/liquid-glass/glass-counter'
 
 const distance = { day: 8.4, week: 52.1, month: 214, year: 2480 }
 
@@ -586,7 +586,7 @@ const watchNarrow = (change: () => void) => {
 }
 
 // Click or drag: the selection slides as a lens that bends the labels it passes.
-// The figure rolls to its new value with NumberFlow (`@number-flow/react`).
+// The figure rolls to its new value: GlassCounter turns each digit on a drum (it ships with the kit).
 export default function Demo() {
   const [range, setRange] = useState<keyof typeof distance>('week')
   const narrow = useSyncExternalStore(watchNarrow, () => matchMedia(NARROW).matches, () => false)
@@ -594,7 +594,7 @@ export default function Demo() {
     <div className="flex flex-col items-center gap-8">
       <div className="text-center">
         <p className="text-6xl font-semibold tracking-tight text-neutral-900 tabular-nums dark:text-white">
-          <NumberFlow value={distance[range]} locales="en-US" />
+          <GlassCounter value={distance[range]} locales="en-US" />
           <span className="ml-1.5 text-2xl font-medium text-neutral-500">km</span>
         </p>
         <p className="mt-2 text-sm text-neutral-600 dark:text-neutral-400">Distance this {range}</p>
@@ -1581,7 +1581,7 @@ export default function Demo() {
 | `min / max / step` | `number` | `0 / 100 / 1` | The range and its step. |
 | `label` | `string` | `'Volume'` | Label above the track; an empty string hides it. |
 | `name` | `string` | — | Submits the value under this name with the form around it. |
-| `showValue` | `boolean` | `true` | Shows the value next to the label. |
+| `showValue` | `boolean` | `true` | Shows the value next to the label. Its digits roll to the new value on drums (GlassCounter, in `glass-counter.tsx`), the way the value went. |
 | `size` | `'sm' \| 'md' \| 'lg' \| 'xl'` | `'md'` | Track height 8, 12, 18 or 26 px; the glass scales with it. |
 | `startIcon / endIcon` | `IconName \| 'none'` | `'none'` | Icons at either end of the track. |
 | `color` | `string` | `'#3291FF'` | The filled part of the track: a hex, `rgb()` or named colour, not a CSS variable. |
@@ -2699,7 +2699,7 @@ Source: https://liquidglass.onemorethink.dev/docs/popover
 
 # GlassMenu
 
-> A menu its button grows into: the button's own glass pours towards where the menu lies, below, above or beside it, and runs the same way back. With submenus, checkbox and radio items, groups and shortcuts.
+> A menu its button grows into: the button's own glass is thrown towards where the menu lies, below, above or beside it, swells into it and settles, and shrinks back into the button to close. With submenus, checkbox and radio items, groups and shortcuts.
 
 ```tsx
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -2725,7 +2725,7 @@ const fade = (col: number, row: number) => {
   return Math.min(1, Math.max(0, (1 - distance) / 0.45))
 }
 
-// Press the three dots: the round button's own glass pours down into the menu and the dots go.
+// Press the three dots: the round button's own glass is thrown down, swells into the menu and the dots go.
 // Press outside, pick an item or press Escape and it runs the same way back into the button.
 // Behind it, only the Press demo's fine grid on the page's own colour, centred on the button:
 // plain DOM, every cell draws its own top and left line, fainter towards the edge.
@@ -2820,7 +2820,7 @@ import {
 </GlassMenu>
 ```
 
-The button's glass is the menu. Pressed, its outline grows into the menu's on one spring: the edge that faces the menu runs ahead and the rest follows, so the glass pours towards its place instead of scaling up. The button's label softens and goes as the glass leaves it, and the items stay where they are while the glass opens over them. While the menu is out the button is not there: it has become the menu. Closing runs the same path back, and a close turned round half way carries on from where it is, at the speed it has. The trigger wears Button's clear glass, so it needs something behind it to bend.
+The button's glass is the menu. Pressed, its outline is thrown towards the menu as a pill and swells into it: the edge that faces the menu runs ahead on a spring of its own and the size follows on another, so the edge by the button is carried along behind the body, the glass lands a little past the menu and comes back to it, and only then takes the menu's own corners. The button's label goes at once, and the items come into focus under the glass a little larger than they are and settle to their size. The opening is the context menu of iOS 26, measured frame by frame on a recording and played over this menu's own time (`MENU` in `engine.ts`). While the menu is out the button is not there: it has become the menu. Closing, the glass shrinks back into the button, box to box, and a close turned round half way carries on from where it is, at the speed it has. The trigger wears Button's clear glass, so it needs something behind it to bend.
 
 ## On any side
 
@@ -3365,7 +3365,8 @@ const fade = (col: number, row: number) => {
 // Press Subscribe with the field empty, or with "hollis": the Field shakes and the message rises
 // in under it, then goes up and out two seconds later. The field has no clear button here
 // (`clearable={false}`): Subscribe beside it is the one thing to press.
-// On a phone the button goes under the field, in the middle and as wide as its word, and moves
+// Where there is no room for the two side by side (a phone, a narrow column: the demo asks its
+// own width, `@container`, not the screen's) the button goes under the field, in the middle and as wide as its word, and moves
 // down out of the message's way while it shows (`onShownChange`); the glass is told it moves (`followGlass`).
 // The button is tinted glass in Apple's system blue, the one colour on the page.
 // Behind it, only the Press demo's fine grid on the page's own colour, centred on the field (it
@@ -3393,18 +3394,18 @@ export default function Demo() {
     if (slot.current) followGlass(slot.current)
   }, [room])
   return (
-    <div className="relative isolate flex h-[24rem] w-full max-w-xl items-center justify-center">
-      {/* The field and its button on one row, the same height (both `lg`, 48 px) (one under the other on a phone). The
+    <div className="@container relative isolate flex h-[24rem] w-full max-w-xl items-center justify-center">
+      {/* The field and its button on one row, the same height (both `lg`, 48 px) (one under the other where it is narrow). The
           label above the field and the message below it are placed off its edges, so the row is
           laid out by the two alone. */}
       <form
-        className="flex w-full max-w-md flex-col gap-2 sm:flex-row sm:items-center"
+        className="flex w-full max-w-md flex-col gap-2 @md:flex-row @md:items-center"
         onSubmit={(event) => {
           event.preventDefault()
           setSubscribed(String(new FormData(event.currentTarget).get('email')))
         }}
       >
-        <div className="relative min-w-0 sm:flex-1">
+        <div className="relative min-w-0 @md:flex-1">
           <Grid />
           {/* Relative: the label and the message are placed off the Field, which is what shakes. */}
           <Field name="email" className="relative">
@@ -3431,10 +3432,10 @@ export default function Demo() {
           </Field>
         </div>
         {/* Moved by a transform, so the field above it stays where it is: down by the message's
-            height and its gaps (12 + 32 px) while one shows, on a phone only. */}
+            height and its gaps (12 + 32 px) while one shows, only where it stands under the field. */}
         <div
           ref={slot}
-          className={`max-sm:self-center transition-transform duration-[250ms] ease-[cubic-bezier(0.2,0.8,0.2,1)] motion-reduce:transition-none ${room ? 'max-sm:translate-y-11' : ''}`}
+          className={`@max-md:self-center transition-transform duration-[250ms] ease-[cubic-bezier(0.2,0.8,0.2,1)] motion-reduce:transition-none ${room ? '@max-md:translate-y-11' : ''}`}
         >
           <GlassButton type="submit" size="lg" material="tinted" className="bg-[#007AFF] text-white dark:bg-[#0A84FF]">
             {subscribed ? 'Subscribed' : 'Subscribe'}
@@ -4671,7 +4672,7 @@ Source: https://liquidglass.onemorethink.dev/docs/date-reel
 
 # sweepPage
 
-> A page that turns behind a wave of colour: the page leans in towards where the wave will come from while the work runs and is struck further in when it is done, a wave crosses the screen, bending and blurring the page as it passes and leaving its colour on the edges, and the next page is there behind it. You choose where it comes from and what it is coloured with.
+> A page that turns behind a wave of colour: when the work is done the page is drawn a little towards where the wave will leave from, the wave crosses the screen, bending and blurring the page as it passes and leaving its colour on the edges, and the next page is there behind it. You choose where it comes from and what it is coloured with.
 
 ```tsx
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -4692,9 +4693,9 @@ const fade = (col: number, row: number) => {
   return Math.min(1, Math.max(0, (1 - distance) / 0.45))
 }
 
-// Press it: the page leans in towards the button while the payment runs and is struck further in
-// when it is done; the button lands its success (the glass swells and turns green, a check draws
-// itself in) and a wave of colour opens from under it over the whole screen, with the next page
+// Press it: the page waits as it is while the payment runs; when it is done the button lands its
+// success (the glass swells and turns green, a check draws itself in), the page is drawn a little
+// towards it and a wave of colour opens from under it over the whole screen, with the next page
 // behind it.
 // The button is a GlassActionButton with `sweep`: its own action is the work the page waits on (a
 // timer stands in for the request here) and `change` is what turns the page. It runs inside a
@@ -4790,11 +4791,11 @@ function open(button: Element) {
 <GlassButton onClick={(event) => open(event.currentTarget)}>Open the app</GlassButton>
 ```
 
-`sweepFrom(control)` gives the sweep what it needs from the control that was pressed: the point the page leans in towards, which is where the wave will come from (the place on that side of the screen in line with the control, or the control itself for a ring), and the control itself, which is left as it is while the page leans in. `work` is a promise the page waits on. The page leans in for as long as it takes, a second and a half at the least, and is struck further in when it settles. Then `change` runs, inside a view transition: whatever it does (a navigation, a state update flushed with `flushSync`), the new page has to be there when it returns or resolves. The wave crosses, with the old page still ahead of it and the new one behind, and a ripple leaves the control through the old page. The new page takes presses as soon as the wave's front has left the screen, and a press, a scroll or a key ends the turn at once. One sweep plays at a time, and what was pressed takes no second press until the turn is over (it is `inert` for that long). A `work` that fails lets the page go without turning it.
+`sweepFrom(control)` gives the sweep what it needs from the control that was pressed: the point the wave will come from (the place on that side of the screen in line with the control, or the control itself for a ring), and the control itself, which is left as it is, live. `work` is a promise the page waits on, as it is: nothing moves until it settles. Then `change` runs, inside a view transition: whatever it does (a navigation, a state update flushed with `flushSync`), the new page has to be there when it returns or resolves. The wave gathers for a moment, drawing the page a little towards where it leaves from, and crosses, with the old page still ahead of it and the new one behind. The new page takes presses as soon as the wave's front has left the screen, and a press, a scroll or a key ends the turn at once. One sweep plays at a time, and what was pressed takes no second press until the turn is over (it is `inert` for that long). A `work` that fails lets the page go without turning it.
 
 ## Where it comes from, and its colours
 
-`from` is where the wave comes from: `top` (the default), `bottom`, `left` or `right` send a front across the screen from that side; `center` opens a ring from under the control instead: the wave goes around the control, never over it, and the control stays in front until the ring has left it behind. The page leans in towards the same place the wave comes from, so the bend and the light are one thing. `colors` is four colours of your own, as hex; `null` is the kit's own palette (cyan, blue, indigo, purple). The wave runs through the four, read from its back to its front: deep, vivid, light, pale. The pale one rides ahead of the front, and the deep one trails it. Give them to one call, or set them once for the whole app on `SWEEP`, the object every sweep reads its defaults from. Choose below and play it: a set fills the four colours, and each of the four can be changed. What you see is what the call under the button gives you.
+`from` is where the wave comes from: `top` (the default), `bottom`, `left` or `right` send a front across the screen from that side; `center` opens a ring from under the control instead: the wave goes around the control, never over it, and the control stays in front until the ring has left it behind. Before it leaves, the wave draws the page a little towards that same place. `colors` is four colours of your own, as hex; `null` is the kit's own palette (cyan, blue, indigo, purple). The wave runs through the four, read from its back to its front: deep, vivid, light, pale. The pale one rides ahead of the front, and the deep one trails it. Give them to one call, or set them once for the whole app on `SWEEP`, the object every sweep reads its defaults from. Choose below and play it: a set fills the four colours, and each of the four can be changed. What you see is what the call under the button gives you.
 
 ### Choose a side and four colours, then play it
 
@@ -4831,7 +4832,7 @@ const fade = (col: number, row: number) => {
 // Choose where the wave comes from and what it is coloured with, then play it: what you see is
 // what `from` and `colors` give you. The wave bends and blurs the page as it passes and leaves its
 // colour on the edges. A side of the screen sends a front across it; Button (`center`) opens a
-// ring from under the button, and the page leans in towards the same place the wave comes from.
+// ring from under the button. Before it leaves, the wave draws the page a little towards that place.
 // A set fills the four colours, and each of the four can be changed: they are read from the back
 // of the wave to its front (deep, vivid, light, pale). Kit is the kit's own palette
 // (`colors: null`).
@@ -4973,7 +4974,7 @@ const open = () => {
 
 ## The numbers
 
-What crosses the screen is a wave (`SWEEP.look`, `'wave'`): it bends and blurs the page along its front, throws particles ahead and leaves its colour on the edges of the screen, and the new page is the page itself right behind it. It is Jakub Antalik's Distortion Waves (libraries.dev/waves, MIT), its two files taken whole into the kit (`glass-wave-model.ts`, `glass-wave-renderer.ts`); its own numbers go in `SWEEP.wave`, over the defaults of its type, and `SWEEP.letGo` is how long the page takes to let go as it leaves. Where there is no WebGL2 the band that came before it plays in its place. Everything else about the turn is a number on `SWEEP`, read as each sweep begins: how long the page leans in (`gather`), how far in it waits and how far the blow takes it (`hold`, `strike`), the ripple that leaves the control (`ripple`, `rippleRun`), how long the page takes to let go and the band to cross (`release`, `run`), how narrow and how curved the band is (`tight`, `curve`), its brightness on a light page and on a dark one (`brightness`, `dim`), the wake a band with colours of its own leaves, the line at its front and the specks of light in it (`wake`, `line`, `dots`; with `wake` at 0 that band is a crest like the palette's, its four colours run into one another), and how far a slide draws the page in (`drag`). Each is described in `glass-sweep.ts`. They are tuned together: change one at a time, and leave them alone if the turn already looks right. The motion is ported from glimm (glimm.dev, MIT); what was taken and what is different is written at the top of the file.
+What crosses the screen is a wave (`SWEEP.look`, `'wave'`): it bends and blurs the page along its front, throws particles ahead and leaves its colour on the edges of the screen, and the new page is the page itself right behind it. It is Jakub Antalik's Distortion Waves (libraries.dev/waves, MIT), its two files taken whole into the kit (`glass-wave-model.ts`, `glass-wave-renderer.ts`); its own numbers go in `SWEEP.wave`, over the defaults of its type, and `SWEEP.letGo` is how long the page takes to let go as it leaves. On a light page it takes the package's look for a light surface (fainter colour, a lighter blur, a near-black line and particles), decided by the page's own colour as the wave leaves. A wave from an edge of the screen gathers on that edge first (the page drawn towards it, light and particles running in) and the page is not leaned in before it; a ring from under a control keeps the lean and the blow and leaves at once. Where there is no WebGL2 the band that came before it plays in its place. Everything else about the turn is a number on `SWEEP`, read as each sweep begins: how long the page leans in (`gather`), how far in it waits and how far the blow takes it (`hold`, `strike`), the ripple that leaves the control (`ripple`, `rippleRun`), how long the page takes to let go and the band to cross (`release`, `run`), how narrow and how curved the band is (`tight`, `curve`), its brightness on a light page and on a dark one (`brightness`, `dim`), the wake a band with colours of its own leaves, the line at its front and the specks of light in it (`wake`, `line`, `dots`; with `wake` at 0 that band is a crest like the palette's, its four colours run into one another), and how far a slide draws the page in (`drag`). Each is described in `glass-sweep.ts`. They are tuned together: change one at a time, and leave them alone if the turn already looks right. The motion is ported from glimm (glimm.dev, MIT); what was taken and what is different is written at the top of the file.
 
 ## A turn of its own
 
@@ -4996,7 +4997,7 @@ function turnTheme(next: 'light' | 'dark', button: Element) {
 | Prop | Type | Default | Description |
 | --- | --- | --- | --- |
 | `sweepPage(options)` | `(options) => boolean` | — | Turns the page behind a wave. Returns `false` when nothing plays (reduced motion, no WebGL, no view transitions, a hidden page, or a sweep already on the screen): `change` is not called then. |
-| `work` | `Promise<unknown>` | — | What the page waits on. It leans in for as long as this takes (`SWEEP.gather` ms at the least), and the wave leaves when it settles. If it rejects, the page is let go and nothing turns. |
+| `work` | `Promise<unknown>` | — | What the page waits on. The page stays as it is for as long as this takes, and the wave gathers and leaves when it settles. If it rejects, the page is let go and nothing turns. |
 | `change` | `() => unknown` | — | Turns the page. It runs inside the view transition, so what it returns is waited for, 200 ms at most: a page that takes longer is not held under a still picture, and the wave runs over it once it is there. |
 | `from` | `'top' \| 'bottom' \| 'left' \| 'right' \| 'center'` | `SWEEP.from (top)` | Where the wave comes from: a side of the screen, or `center`, a ring that opens from `at`, from under the control. |
 | `colors` | `string[] \| null` | `SWEEP.colors (null)` | Four colours of your own (hex), read from the back of the wave to its front: deep, vivid, light, pale. `null` is the kit's palette. |

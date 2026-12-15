@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "skills": {
+    "design-taste-frontend": {
+      "repoUrl": "https://github.com/Leonxlnx/taste-skill.git",
+      "subpath": "skills/taste-skill",
+      "commit": "952435f63acece7d2fcb4b4d3c1786c1c43603e0",
+      "updatedAt": "2026-12-15T07:00:00.000Z"
+    },
+    "hyperframes": {
+      "repoUrl": "https://github.com/heygen-com/hyperframes.git",
+      "subpath": "skills/hyperframes",
+      "companions": [
+        "hyperframes-cli",
+        "hyperframes-registry",
+        "media-use",
+        "reverse-any-video",
+        "style-sampling",
+        "figma",
+        "slideshow",
+        "remotion-to-hyperframes"
+      ],
+      "companionRoot": "skills",
+      "commit": "b07954d2dac349ef13dd17a6084c40c128396a3d",
+      "updatedAt": "2026-12-15T07:00:00.000Z"
+    }
+  }
+}

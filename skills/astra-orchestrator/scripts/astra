@@ -205,7 +205,31 @@ def subprocess_env() -> dict[str, str]:
     return env
 
 
-def codex_run_options(model: str | None, effort: str, speed: str, sandbox: str | None = None) -> list[str]:
+def codex_run_options(
+    model: str | None,
+    effort: str,
+    speed: str,
+    sandbox: str | None = None,
+    *,
+    review_mode: bool = False,
+) -> list[str]:
+    if review_mode:
+        options = [
+            "--ignore-user-config",
+            "-c", 'approval_policy="never"',
+        ]
+        resolved_model = model
+        if is_inherit_model(resolved_model):
+            cfg_model = read_configured_codex_model()
+            resolved_model = cfg_model if cfg_model != "codex-default" else None
+        if resolved_model and not is_inherit_model(resolved_model):
+            options.extend(["-m", str(resolved_model)])
+        options.extend(["-c", f'model_reasoning_effort="{effort}"'])
+        if speed == "fast":
+            options.extend(["-c", 'service_tier="priority"'])
+        options.extend(["-c", 'sandbox_mode="read-only"'])
+        return options
+
     options = [
         "-c", 'approval_policy="on-request"',
         "-c", 'approvals_reviewer="auto_review"',
@@ -534,19 +558,98 @@ def append_run_receipt(record: dict) -> None:
         pass
 
 
-def build_cold_review_prompt(scope_desc: str, intent_text: str = "", focus_text: str = "") -> str:
+MAX_PREPACKED_DIFF_CHARS = 120000
+
+
+def collect_review_diff_snapshot(
+    cwd: str,
+    *,
+    uncommitted: bool = True,
+    base_branch: str = "",
+    commit_sha: str = "",
+) -> str:
+    """Pre-pack git status + diff stat + bounded patch so review needs <= 6 read-only file reads."""
+    sections: list[str] = []
+    try:
+        if uncommitted:
+            st = subprocess.run(
+                ["git", "-C", cwd, "status", "--short"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            ).stdout.strip()
+            if st:
+                sections.append(f"### git status --short\n```\n{st[:12000]}\n```")
+            stat_out = subprocess.run(
+                ["git", "-C", cwd, "diff", "--stat", "HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            ).stdout.strip()
+            if stat_out:
+                sections.append(f"### git diff --stat HEAD\n```\n{stat_out[:12000]}\n```")
+            patch_out = subprocess.run(
+                ["git", "-C", cwd, "diff", "--unified=3", "HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            ).stdout.strip()
+        elif base_branch:
+            stat_out = subprocess.run(
+                ["git", "-C", cwd, "diff", "--stat", f"{base_branch}...HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            ).stdout.strip()
+            if stat_out:
+                sections.append(f"### git diff --stat {base_branch}...HEAD\n```\n{stat_out[:12000]}\n```")
+            patch_out = subprocess.run(
+                ["git", "-C", cwd, "diff", "--unified=3", f"{base_branch}...HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            ).stdout.strip()
+        else:
+            patch_out = subprocess.run(
+                ["git", "-C", cwd, "show", "--stat", "--unified=3", commit_sha],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            ).stdout.strip()
+
+        if patch_out:
+            if len(patch_out) > MAX_PREPACKED_DIFF_CHARS:
+                patch_out = (
+                    patch_out[:MAX_PREPACKED_DIFF_CHARS]
+                    + f"\n... (diff truncated at {MAX_PREPACKED_DIFF_CHARS} chars; read remaining files directly)"
+                )
+            sections.append(f"### unified diff\n```diff\n{patch_out}\n```")
+    except Exception:
+        pass
+    return "\n\n".join(sections)
+
+
+def build_cold_review_prompt(
+    scope_desc: str,
+    intent_text: str = "",
+    focus_text: str = "",
+    diff_snapshot: str = "",
+) -> str:
     intent_block = f"Intent & Non-Negotiable Constraints:\n{intent_text}\n\n" if intent_text else ""
     focus_block = f"Focus instructions:\n{focus_text}\n\n" if focus_text else ""
+    diff_block = f"Pre-collected Git Snapshot:\n{diff_snapshot}\n\n" if diff_snapshot else ""
     return (
-        "Perform an independent, cold, evidence-grounded code review of "
+        "Perform a fast, independent, cold code review of "
         f"{scope_desc}, reading surrounding full function/file context before flagging any delta.\n\n"
         f"{intent_block}{focus_block}"
-        "Rules:\n"
-        "1. Report ONLY concrete S0/S1 defects: real user or UI breakages, build/deploy failures, wrong money/unit calculations, authorization/role/PII leaks, data corruption, single-fault error bugs, or violated constraints.\n"
-        "2. Flag any unverified third-party CLI/config flags or test-example overfitting (hardcoded sample words instead of domain rules) as S1.\n"
-        "3. For every finding, include exact `file:line`, severity (`S0` or `S1`), and the concrete triggering input/state or reproducible command that breaks the code.\n"
-        "4. Do NOT escalate synthetic compound multi-fault outage permutations (2+ simultaneous unrelated infrastructure failures), hypothetical future changes, or subjective style/naming nitpicks to S0/S1 (omit them or note briefly as non-blocking S2).\n"
-        "5. End your review with `VERDICT: CLEAN` if zero S0/S1 defects survive verification, or `VERDICT: ISSUES_FOUND` if one or more S0/S1 defects exist."
+        "Execution Speed & Scope Rules:\n"
+        "1. Review STATICALLY in read-only mode using the pre-collected diff below plus at most 6 batched read-only shell commands (`sed`/`nl`/`rg`/`git`) to read untracked or surrounding files. NEVER write temporary `/tmp` test harnesses, spawn mock servers, run network fetches, or request escalated sandbox permissions.\n"
+        "2. Report ONLY concrete S0/S1 defects: real user or UI breakages, build/deploy failures, wrong money/unit calculations, authorization/role/PII leaks, data corruption, single-fault error bugs, or violated constraints.\n"
+        "3. Flag any unverified third-party CLI/config flags or test-example overfitting (hardcoded sample words instead of domain rules) as S1.\n"
+        "4. For every finding, include exact `file:line`, severity (`S0` or `S1`), and the concrete triggering input/state that breaks the code.\n"
+        "5. Do NOT escalate synthetic compound multi-fault permutations, hypothetical future changes, or style/naming nitpicks to S0/S1 (omit them).\n"
+        "6. End your review with `VERDICT: CLEAN` if zero S0/S1 defects survive verification, or `VERDICT: ISSUES_FOUND` if one or more S0/S1 defects exist.\n\n"
+        f"{diff_block}"
     )
 
 
@@ -1082,17 +1185,18 @@ def parse_and_run_task(args: list[str]) -> None:
         def exec_internal_review(target_model: str, target_effort: str):
             if last_file.exists():
                 last_file.unlink()
+            snap = collect_review_diff_snapshot(cwd, uncommitted=True)
             review_prompt = build_cold_review_prompt(
                 "staged, unstaged, and untracked changes (`git status` / `git diff`)",
                 intent_text=combined_prompt[:2000],
+                diff_snapshot=snap,
             )
             cmd = [
                 codex_bin,
                 "exec",
-                *codex_run_options(target_model, target_effort, speed, "read-only"),
+                *codex_run_options(target_model, target_effort, speed, "read-only", review_mode=True),
                 "-s",
                 "read-only",
-                "--trust",
                 "--skip-git-repo-check",
                 "--json",
                 "-o",
@@ -1430,14 +1534,24 @@ def run_review(args: list[str]) -> None:
                     if uncommitted
                     else (f"changes against base branch `{base_branch}` (`git diff {base_branch}...HEAD`)" if base_branch else f"commit `{commit_sha}` (`git show {commit_sha}`)")
                 )
-                review_prompt = build_cold_review_prompt(scope_desc, intent_text=intent_text, focus_text=prompt_text)
+                snap = collect_review_diff_snapshot(
+                    cwd,
+                    uncommitted=uncommitted,
+                    base_branch=base_branch,
+                    commit_sha=commit_sha,
+                )
+                review_prompt = build_cold_review_prompt(
+                    scope_desc,
+                    intent_text=intent_text,
+                    focus_text=prompt_text,
+                    diff_snapshot=snap,
+                )
                 cmd = [
                     codex_bin,
                     "exec",
-                    *codex_run_options(target_model, target_effort, speed, "read-only"),
+                    *codex_run_options(target_model, target_effort, speed, "read-only", review_mode=True),
                     "-s",
                     "read-only",
-                    "--trust",
                     "--skip-git-repo-check",
                     "--json",
                     "-o",
@@ -1450,8 +1564,7 @@ def run_review(args: list[str]) -> None:
                     codex_bin,
                     "exec",
                     "review",
-                    *codex_run_options(target_model, target_effort, speed, "read-only"),
-                    "--trust",
+                    *codex_run_options(target_model, target_effort, speed, "read-only", review_mode=True),
                     "--json",
                     "-o",
                     str(last_file),

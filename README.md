@@ -53,14 +53,15 @@ In Cursor chat:
 ```text
 /add-plugin PeiSaiYong/agent-kit
 ```
-Or run `./install.sh --cursor` to symlink all 112 skills into `~/.cursor/skills/` and agents into `~/.cursor/agents/`.
+Or run `./install.sh --cursor` to symlink all 90 bundled skills into `~/.cursor/skills/` and agents into `~/.cursor/agents/`.
 
 ---
 
 ## What's Inside
 
-- **`skills/`** - All 60 `pstack` skills plus the 52 bundled custom skills (112 total in native plugin installs across Antigravity, Claude Code, Codex, and Cursor, including `/poteto-mode`, 22 playbooks, `/interrogate`, `/arena`, `/swarm`, `/no-comments`, `/setup-pstack`, `/poteto-help`, and all 24 `principle-*` skills).
-- **`custom-skills/`** - 52 shared engineering, frontend/UI, cloud, and grounding skills preserved across upstream `pstack` syncs and mirrored into `skills/` and `harness/claude-code/skills/` (including **`astra-orchestrator`**, **`backend-production-seams`**, **`monthly-performance-reports`**, **`opencutaway`**, **`url2mcp`**, **`modern-web-guidance`**, **`attention-ui-architect`**, **`principal-architect`**, **`axi`**, **`colab-operator`**, **`liquid-glass`**, **`langfuse`**, and **`autoresearch`**). Running `install.sh` additionally clones and links the external **`design-taste-frontend`** (`Leonxlnx/taste-skill`) and **`hyperframes`** (`heygen-com/hyperframes`) skill packs across all 4 harnesses.
+- **`skills/`** - All 60 `pstack` skills plus the 30 bundled custom skills (90 total in native plugin installs across Antigravity, Claude Code, Codex, and Cursor, including `/poteto-mode`, 22 playbooks, `/interrogate`, `/arena`, `/swarm`, `/no-comments`, `/setup-pstack`, `/poteto-help`, and all 24 `principle-*` skills).
+- **`custom-skills/`** - 30 active shared engineering, frontend/UI, cloud, and grounding skills preserved across upstream `pstack` syncs and mirrored into `skills/` and `harness/claude-code/skills/` (including **`manage-skills`**, **`astra-orchestrator`**, **`backend-production-seams`**, **`monthly-performance-reports`**, **`opencutaway`**, **`url2mcp`**, **`modern-web-guidance`**, **`attention-ui-architect`**, **`principal-architect`**, **`axi`**, **`colab-operator`**, **`liquid-glass`**, **`langfuse`**, **`graphify`**, **`reverse-engineer-anything`**, **`google-agents-cli-*`**, and **`autoresearch`**). Running `install.sh` additionally clones and links **`design-taste-frontend`** (`Leonxlnx/taste-skill`) and **`hyperframes`** (`heygen-com/hyperframes`, 9 skills) across all 4 harnesses via `external-skills.json`.
+- **`scripts/ak-skill.mjs` (`~/.local/bin/ak-skill`)** - AXI-compliant URL skill manager (`add <url> --push`, `check`, `update --all --push`, `remove <name> --push`) paired with `custom-skills-lock.json` and `external-skills.json` so pasting any GitHub, `skills.sh`, or raw `SKILL.md` link into any app installs and pushes the skill globally across all remote agents.
 - **`docs/harness/`** - 1-page model-agnostic translation adapters so Cursor-authored orchestration skills map cleanly to each client:
   - [`antigravity.md`](./docs/harness/antigravity.md)
   - [`claude-code.md`](./docs/harness/claude-code.md)

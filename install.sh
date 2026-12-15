@@ -462,11 +462,21 @@ install_antigravity() {
   if have agy; then
     agy plugin install "$KIT_DIR"
   else
+    saved_models=""
+    if [ -f "$dst/rules/pstack-models.md" ] && [ "$RESET_MODELS" -eq 0 ]; then
+      saved_models="$(mktemp)"
+      cp "$dst/rules/pstack-models.md" "$saved_models"
+    fi
     rm -rf "$dst"
     mkdir -p "$dst"
     for item in plugin.json LICENSE README.md agents assets docs rules skills; do
       [ -e "$KIT_DIR/$item" ] && cp -R "$KIT_DIR/$item" "$dst/$item"
     done
+    if [ -n "$saved_models" ] && [ -f "$saved_models" ]; then
+      mkdir -p "$dst/rules"
+      cp "$saved_models" "$dst/rules/pstack-models.md"
+      rm -f "$saved_models"
+    fi
     echo "  [ok] Installed to $dst (without agy CLI)"
   fi
   write_model_rule "$dst/rules/pstack-models.md" antigravity
@@ -513,10 +523,14 @@ install_claude() {
 }
 
 install_custom_bins() {
+  mkdir -p "$HOME/.local/bin"
   if [ -x "$KIT_DIR/custom-skills/astra-orchestrator/scripts/astra" ]; then
-    mkdir -p "$HOME/.local/bin"
     ln -sf "$KIT_DIR/custom-skills/astra-orchestrator/scripts/astra" "$HOME/.local/bin/astra"
     echo "  [ok] Linked CLI helper: $HOME/.local/bin/astra"
+  fi
+  if [ -x "$KIT_DIR/scripts/ak-skill.mjs" ]; then
+    ln -sf "$KIT_DIR/scripts/ak-skill.mjs" "$HOME/.local/bin/ak-skill"
+    echo "  [ok] Linked CLI helper: $HOME/.local/bin/ak-skill"
   fi
 }
 
@@ -612,6 +626,7 @@ validate_external_skill_dst() {
 copy_external_skill() {
   src="$1"
   dst="$2"
+  want_sha="$3"
   [ -f "$src/SKILL.md" ] || return 0
   if [ -L "$dst" ]; then
     if [ -f "$dst/SKILL.md" ]; then
@@ -621,9 +636,15 @@ copy_external_skill() {
     [ "$BEST_EFFORT" -eq 1 ] && return 0 || return 1
   fi
   if [ -f "$dst/SKILL.md" ]; then
-    return 0
-  fi
-  if [ -e "$dst" ]; then
+    if [ ! -f "$dst/.agent-kit-commit" ]; then
+      echo "  [keep] $dst exists as an independent skill install (preserving)"
+      return 0
+    fi
+    cur_sha=$(tr -d '[:space:]' < "$dst/.agent-kit-commit" 2>/dev/null || true)
+    if [ -z "$want_sha" ] || [ "$cur_sha" = "$want_sha" ]; then
+      return 0
+    fi
+  elif [ -e "$dst" ]; then
     if [ -d "$dst" ] && [ -z "$(ls -A "$dst" 2>/dev/null)" ]; then
       rmdir "$dst"
     else
@@ -631,100 +652,264 @@ copy_external_skill() {
       [ "$BEST_EFFORT" -eq 1 ] && return 0 || return 1
     fi
   fi
-  cp -RL "$src" "$dst"
+
+  tmp_dst="${dst}.tmp.$$"
+  rm -rf "$tmp_dst"
+  if ! cp -RL "$src" "$tmp_dst" 2>/dev/null || [ ! -f "$tmp_dst/SKILL.md" ]; then
+    rm -rf "$tmp_dst"
+    echo "  [error] Failed to copy external skill into $dst (broken symlink or missing SKILL.md)" >&2
+    [ "$BEST_EFFORT" -eq 1 ] && return 0 || return 1
+  fi
+  if [ -n "$want_sha" ]; then
+    printf '%s\n' "$want_sha" > "$tmp_dst/.agent-kit-commit"
+  fi
+  rm -rf "$dst"
+  mv "$tmp_dst" "$dst"
 }
 
-install_hyperframes_skills() {
-  hf_skills="hyperframes hyperframes-cli hyperframes-registry media-use reverse-any-video style-sampling figma slideshow remotion-to-hyperframes"
-  need_hf_clone=0
-  for s in $hf_skills; do
-    dst="$HOME/.agents/skills/$s"
-    validate_external_skill_dst "$dst" || return 1
-    if [ ! -f "$dst/SKILL.md" ] && [ ! -L "$dst" ]; then
-      if [ ! -e "$dst" ] || { [ -d "$dst" ] && [ -z "$(ls -A "$dst" 2>/dev/null)" ]; }; then
-        need_hf_clone=1
+checkout_external_repo() {
+  repo_url="$1"
+  want_commit="$2"
+  sparse_paths="$3"
+  out_dir="$4"
+  mkdir -p "$out_dir"
+  if git init -q "$out_dir" >/dev/null 2>&1 &&
+     git -C "$out_dir" remote add origin "$repo_url" >/dev/null 2>&1; then
+    if [ -n "$sparse_paths" ]; then
+      git -C "$out_dir" sparse-checkout init --cone >/dev/null 2>&1 || true
+      # shellcheck disable=SC2086
+      git -C "$out_dir" sparse-checkout set $sparse_paths >/dev/null 2>&1 || true
+    fi
+    fetch_target="${want_commit:-HEAD}"
+    if git -C "$out_dir" fetch --depth 1 --filter=blob:none origin "$fetch_target" >/dev/null 2>&1 &&
+       git -C "$out_dir" checkout -q FETCH_HEAD >/dev/null 2>&1; then
+      return 0
+    fi
+  fi
+  rm -rf "$out_dir"
+  if git clone --filter=blob:none --no-checkout "$repo_url" "$out_dir" >/dev/null 2>&1; then
+    if [ -n "$sparse_paths" ]; then
+      # shellcheck disable=SC2086
+      git -C "$out_dir" sparse-checkout set $sparse_paths >/dev/null 2>&1 || true
+    fi
+    if git -C "$out_dir" checkout -q "${want_commit:-HEAD}" >/dev/null 2>&1; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+emit_external_skills_tsv() {
+  ext_json="$KIT_DIR/external-skills.json"
+  [ -f "$ext_json" ] || return 0
+  if have node; then
+    node -e '
+      const fs = require("node:fs");
+      const reg = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+      for (const [name, m] of Object.entries(reg.skills || {})) {
+        if (!m || !m.repoUrl) continue;
+        const comps = Array.isArray(m.companions) ? m.companions.join(" ") : "";
+        console.log([name, m.repoUrl, m.kind || "git", m.subpath || ".", m.commit || "", m.companionRoot || "skills", comps].join("\t"));
+      }
+    ' "$ext_json"
+  elif have python3; then
+    python3 - "$ext_json" <<'PY'
+import json, sys
+reg = json.load(open(sys.argv[1]))
+for name, m in (reg.get("skills") or {}).items():
+    if not m or not m.get("repoUrl"): continue
+    comps = " ".join(m.get("companions") or [])
+    print("\t".join([name, m["repoUrl"], m.get("kind") or "git", m.get("subpath") or ".", m.get("commit") or "", m.get("companionRoot") or "skills", comps]))
+PY
+  fi
+}
+
+prune_stale_managed_skills() {
+  kit_real=$(CDPATH='' cd "$KIT_DIR" 2>/dev/null && pwd -P || printf '%s' "$KIT_DIR")
+  home_real=$(CDPATH='' cd "$HOME" 2>/dev/null && pwd -P || printf '%s' "$HOME")
+
+  active_ext=" "
+  if [ -f "$KIT_DIR/external-skills.json" ]; then
+    ext_tsv="$(mktemp)"
+    if emit_external_skills_tsv > "$ext_tsv" 2>/dev/null; then
+      while IFS="$(printf '\t')" read -r ename _ _ _ _ _ ecomps; do
+        [ -n "$ename" ] || continue
+        active_ext="$active_ext$ename "
+        [ -n "$ecomps" ] && active_ext="$active_ext$ecomps "
+      done < "$ext_tsv"
+    fi
+    rm -f "$ext_tsv"
+  fi
+
+  if [ -d "$HOME/.agents/skills" ]; then
+    for entry in "$HOME/.agents/skills"/*; do
+      [ -e "$entry" ] || [ -L "$entry" ] || continue
+      ebase="$(basename "$entry")"
+      if [ -L "$entry" ] && [ ! -e "$entry" ]; then
+        ltarget=$(readlink "$entry" 2>/dev/null || true)
+        case "${ltarget%/}" in
+          "$KIT_DIR/"*|"$kit_real/"*)
+            rm -f "$entry"
+            ;;
+        esac
+      elif [ -d "$entry" ] && [ ! -L "$entry" ] && [ -f "$entry/.agent-kit-commit" ]; then
+        case "$active_ext" in
+          *" $ebase "*) ;;
+          *) rm -rf "$entry" ;;
+        esac
+      fi
+    done
+  fi
+
+  for hdir in "$HOME/.gemini/config/skills" "$HOME/.claude/skills" "$HOME/.codex/skills" "$HOME/.cursor/skills"; do
+    [ -d "$hdir" ] || continue
+    for entry in "$hdir"/*; do
+      [ -L "$entry" ] || continue
+      [ ! -e "$entry" ] || continue
+      ebase="$(basename "$entry")"
+      ltarget=$(readlink "$entry" 2>/dev/null || true)
+      case "${ltarget%/}" in
+        "$HOME/.agents/skills/$ebase"|"$home_real/.agents/skills/$ebase"|"$KIT_DIR/"*|"$kit_real/"*)
+          rm -f "$entry"
+          ;;
+      esac
+    done
+  done
+}
+
+install_external_skills() {
+  [ -f "$KIT_DIR/external-skills.json" ] || return 0
+  tsv_tmp="$(mktemp)"
+  emit_external_skills_tsv > "$tsv_tmp" || { rm -f "$tsv_tmp"; return 0; }
+
+  rc=0
+  while IFS="$(printf '\t')" read -r ext_name ext_repo ext_kind ext_sub ext_commit ext_comp_root ext_comps; do
+    [ -n "$ext_name" ] || continue
+    [ "$ext_sub" = "." ] && ext_sub=""
+    all_targets="$ext_name"
+    [ -n "$ext_comps" ] && all_targets="$ext_name $ext_comps"
+
+    need_fetch=0
+    entry_err=0
+    for tname in $all_targets; do
+      tdst="$HOME/.agents/skills/$tname"
+      if ! validate_external_skill_dst "$tdst"; then
+        entry_err=1
+        rc=1
+        break
+      fi
+      if [ ! -L "$tdst" ]; then
+        if [ ! -f "$tdst/SKILL.md" ]; then
+          if [ ! -e "$tdst" ] || { [ -d "$tdst" ] && [ -z "$(ls -A "$tdst" 2>/dev/null)" ]; }; then
+            need_fetch=1
+          fi
+        elif [ -n "$ext_commit" ] && [ -f "$tdst/.agent-kit-commit" ]; then
+          cur_sha=$(tr -d '[:space:]' < "$tdst/.agent-kit-commit" 2>/dev/null || true)
+          [ "$cur_sha" = "$ext_commit" ] || need_fetch=1
+        fi
+      fi
+    done
+    [ "$entry_err" -eq 0 ] || break
+
+    if [ "$need_fetch" -eq 1 ] && [ "$OFFLINE" -eq 0 ]; then
+      if [ "$ext_kind" = "raw-md" ]; then
+        echo "==> Installing $ext_name globally from $ext_repo..."
+        ex_tmp="$(mktemp -d)"
+        if curl -fsSL "$ext_repo" -o "$ex_tmp/SKILL.md" 2>/dev/null && [ -f "$ex_tmp/SKILL.md" ]; then
+          mkdir -p "$HOME/.agents/skills"
+          copy_err=0
+          copy_external_skill "$ex_tmp" "$HOME/.agents/skills/$ext_name" "$ext_commit" || copy_err=1
+          rm -rf "$ex_tmp"
+          if [ "$copy_err" -ne 0 ]; then
+            if [ "$BEST_EFFORT" -eq 1 ]; then continue; else rc=1; break; fi
+          fi
+          echo "  [ok] Installed $ext_name into $HOME/.agents/skills"
+        else
+          rm -rf "$ex_tmp"
+          echo "  [error] Failed to download $ext_repo" >&2
+          if [ "$BEST_EFFORT" -eq 1 ]; then continue; else rc=1; break; fi
+        fi
+      else
+        if ! have git; then
+          echo "  [error] git is required to install $ext_name" >&2
+          if [ "$BEST_EFFORT" -eq 1 ]; then continue; else rc=1; break; fi
+        fi
+        echo "==> Installing $ext_name globally from $ext_repo..."
+        ex_tmp="$(mktemp -d)"
+        sparse_arg=""
+        if [ -n "$ext_comps" ]; then
+          sparse_arg="$ext_comp_root"
+          [ -n "$ext_sub" ] && sparse_arg="$ext_sub $ext_comp_root"
+        elif [ -n "$ext_sub" ]; then
+          case "$ext_sub" in
+            *.md) sparse_arg="$(dirname "$ext_sub")" ;;
+            *) sparse_arg="$ext_sub" ;;
+          esac
+        fi
+
+        if checkout_external_repo "$ext_repo" "$ext_commit" "$sparse_arg" "$ex_tmp"; then
+          resolved_sha=$(git -C "$ex_tmp" rev-parse HEAD 2>/dev/null || printf '%s' "$ext_commit")
+          mkdir -p "$HOME/.agents/skills"
+          copy_err=0
+          main_src="$ex_tmp"
+          [ -n "$ext_sub" ] && main_src="$ex_tmp/$ext_sub"
+
+          if [ -f "$main_src" ] && [ ! -d "$main_src" ]; then
+            asm_dir="$ex_tmp/.assembled-$ext_name"
+            mkdir -p "$asm_dir"
+            cp "$main_src" "$asm_dir/SKILL.md"
+            sib_refs="$(dirname "$main_src")/skills/agents/references"
+            if [ -d "$sib_refs" ]; then
+              cp -RL "$sib_refs" "$asm_dir/references" 2>/dev/null || copy_err=1
+            fi
+            main_src="$asm_dir"
+          fi
+
+          if [ ! -f "$main_src/SKILL.md" ]; then
+            echo "  [error] $ext_repo missing SKILL.md at ${ext_sub:-root}" >&2
+            copy_err=1
+          else
+            copy_external_skill "$main_src" "$HOME/.agents/skills/$ext_name" "$resolved_sha" || copy_err=1
+          fi
+          for cname in $ext_comps; do
+            csrc="$ex_tmp/$ext_comp_root/$cname"
+            if [ ! -f "$csrc/SKILL.md" ]; then
+              echo "  [error] $ext_repo missing companion SKILL.md at $ext_comp_root/$cname" >&2
+              copy_err=1
+            else
+              copy_external_skill "$csrc" "$HOME/.agents/skills/$cname" "$resolved_sha" || copy_err=1
+            fi
+          done
+          rm -rf "$ex_tmp"
+          if [ "$copy_err" -ne 0 ]; then
+            if [ "$BEST_EFFORT" -eq 1 ]; then continue; else rc=1; break; fi
+          fi
+          echo "  [ok] Installed $ext_name into $HOME/.agents/skills"
+        else
+          rm -rf "$ex_tmp"
+          echo "  [error] Failed to clone $ext_repo" >&2
+          if [ "$BEST_EFFORT" -eq 1 ]; then continue; else rc=1; break; fi
+        fi
       fi
     fi
-  done
-  if [ "$need_hf_clone" -eq 1 ] && [ "$OFFLINE" -eq 0 ]; then
-    if ! have git; then
-      echo "  [error] git is required to install HyperFrames skills" >&2
-      [ "$BEST_EFFORT" -eq 1 ] && return 0 || return 1
-    fi
-    echo "==> Installing HyperFrames skills globally from heygen-com/hyperframes..."
-    hf_tmp="$(mktemp -d)"
-    if git clone --depth 1 https://github.com/heygen-com/hyperframes.git "$hf_tmp" >/dev/null 2>&1 &&
-       [ -f "$hf_tmp/skills/hyperframes/SKILL.md" ]; then
-      mkdir -p "$HOME/.agents/skills"
-      copy_err=0
-      for s in "$hf_tmp"/skills/*; do
-        [ -f "$s/SKILL.md" ] || continue
-        sname="$(basename "$s")"
-        copy_external_skill "$s" "$HOME/.agents/skills/$sname" || copy_err=1
-      done
-      rm -rf "$hf_tmp"
-      [ "$copy_err" -eq 0 ] || return 1
-      echo "  [ok] Installed HyperFrames skills into $HOME/.agents/skills"
-    else
-      rm -rf "$hf_tmp"
-      echo "  [error] Failed to clone heygen-com/hyperframes" >&2
-      [ "$BEST_EFFORT" -eq 1 ] && return 0 || return 1
-    fi
-  fi
-  for s in $hf_skills; do
-    [ -f "$HOME/.agents/skills/$s/SKILL.md" ] || continue
-    link_skill_to_harnesses "$HOME/.agents/skills/$s"
-  done
-  return 0
+
+    for tname in $all_targets; do
+      [ -f "$HOME/.agents/skills/$tname/SKILL.md" ] || continue
+      link_skill_to_harnesses "$HOME/.agents/skills/$tname"
+    done
+  done < "$tsv_tmp"
+  rm -f "$tsv_tmp"
+  return "$rc"
 }
 
-install_taste_skill() {
-  taste_dst="$HOME/.agents/skills/design-taste-frontend"
-  validate_external_skill_dst "$taste_dst" || return 1
-  need_ts_clone=0
-  if [ ! -f "$taste_dst/SKILL.md" ] && [ ! -L "$taste_dst" ]; then
-    if [ ! -e "$taste_dst" ] || { [ -d "$taste_dst" ] && [ -z "$(ls -A "$taste_dst" 2>/dev/null)" ]; }; then
-      need_ts_clone=1
-    fi
-  fi
-  if [ "$need_ts_clone" -eq 1 ] && [ "$OFFLINE" -eq 0 ]; then
-    if ! have git; then
-      echo "  [error] git is required to install design-taste-frontend" >&2
-      [ "$BEST_EFFORT" -eq 1 ] && return 0 || return 1
-    fi
-    echo "==> Installing design-taste-frontend globally from Leonxlnx/taste-skill..."
-    ts_tmp="$(mktemp -d)"
-    if git clone --depth 1 --filter=blob:none --sparse https://github.com/Leonxlnx/taste-skill.git "$ts_tmp" >/dev/null 2>&1 &&
-       git -C "$ts_tmp" sparse-checkout set skills/taste-skill >/dev/null 2>&1 &&
-       [ -f "$ts_tmp/skills/taste-skill/SKILL.md" ]; then
-      mkdir -p "$HOME/.agents/skills"
-      copy_err=0
-      copy_external_skill "$ts_tmp/skills/taste-skill" "$taste_dst" || copy_err=1
-      rm -rf "$ts_tmp"
-      [ "$copy_err" -eq 0 ] || return 1
-      echo "  [ok] Installed design-taste-frontend into $HOME/.agents/skills"
-    else
-      rm -rf "$ts_tmp"
-      echo "  [error] Failed to clone Leonxlnx/taste-skill" >&2
-      [ "$BEST_EFFORT" -eq 1 ] && return 0 || return 1
-    fi
-  fi
-  if [ -f "$taste_dst/SKILL.md" ]; then
-    link_skill_to_harnesses "$taste_dst"
-  fi
-  return 0
-}
-
+prune_stale_managed_skills
 link_custom_skills "$HOME/.agents/skills"
 if [ "$DO_ANTIGRAVITY" -eq 1 ]; then install_antigravity; fi
 if [ "$DO_CLAUDE" -eq 1 ]; then install_claude; fi
-if [ "$DO_ANTIGRAVITY" -eq 1 ] || [ "$DO_CLAUDE" -eq 1 ]; then
-  install_custom_bins
-fi
+install_custom_bins
 if [ "$DO_CODEX" -eq 1 ]; then install_codex; fi
 if [ "$DO_CURSOR" -eq 1 ]; then install_cursor; fi
-install_hyperframes_skills
-install_taste_skill
+install_external_skills
 apply_hygiene
 
 echo ""
