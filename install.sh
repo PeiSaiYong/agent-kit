@@ -11,6 +11,8 @@ DO_CODEX=0
 DO_CURSOR=0
 EXPLICIT_TARGET=0
 NO_PULL=0
+OFFLINE=0
+BEST_EFFORT=0
 RESET_MODELS=0
 SYNC_BASELINE=0
 NO_HYGIENE=0
@@ -32,6 +34,8 @@ Options:
   --sync-baseline Back up and replace selected global instructions with the shared baseline
   --no-hygiene    Skip automatic compaction/retry hygiene checks on local configs
   --no-pull       Skip git pull when $AGENT_KIT_DIR already exists
+  --offline       Skip cloning external upstream skill packs (HyperFrames, Taste)
+  --best-effort   Warn instead of failing if an external upstream skill clone is unreachable
   --dir <path>    Override local checkout directory (default: ~/.agent-kit)
   -h, --help      Show this help
 EOF
@@ -54,6 +58,8 @@ while [ $# -gt 0 ]; do
     --sync-baseline) SYNC_BASELINE=1 ;;
     --no-hygiene) NO_HYGIENE=1 ;;
     --no-pull) NO_PULL=1 ;;
+    --offline) OFFLINE=1 ;;
+    --best-effort) BEST_EFFORT=1 ;;
     --dir)
       shift
       KIT_DIR="$1"
@@ -87,6 +93,44 @@ sync_repo() {
   fi
 }
 
+safe_link_skill() {
+  src="$1"
+  dst="$2"
+  [ -f "$src/SKILL.md" ] || return 0
+  src_real=$(CDPATH='' cd "$src" 2>/dev/null && pwd -P) || return 0
+  dst_parent="$(dirname "$dst")"
+  mkdir -p "$dst_parent"
+
+  # Prevent circular symlinks when $src was reverse-linked from $dst
+  if [ -e "$dst" ]; then
+    dst_real=$(CDPATH='' cd "$dst" 2>/dev/null && pwd -P || true)
+    if [ -n "$dst_real" ] && [ "$dst_real" = "$src_real" ]; then
+      return 0
+    fi
+  fi
+
+  base="$(basename "$dst")"
+  kit_real=$(CDPATH='' cd "$KIT_DIR" 2>/dev/null && pwd -P || printf '%s' "$KIT_DIR")
+  home_real=$(CDPATH='' cd "$HOME" 2>/dev/null && pwd -P || printf '%s' "$HOME")
+
+  if [ -L "$dst" ]; then
+    link_target=$(readlink "$dst" 2>/dev/null || true)
+    case "${link_target%/}" in
+      "$HOME/.agents/skills/$base"|"$home_real/.agents/skills/$base"|"$KIT_DIR/skills/$base"|"$kit_real/skills/$base"|"$KIT_DIR/custom-skills/$base"|"$kit_real/custom-skills/$base"|"$KIT_DIR/harness/claude-code/skills/$base"|"$kit_real/harness/claude-code/skills/$base")
+        rm -f "$dst"
+        ln -s "$src_real" "$dst"
+        ;;
+      *)
+        echo "  [skip] $dst points to custom target $link_target (not overwriting)"
+        ;;
+    esac
+  elif [ ! -e "$dst" ]; then
+    ln -s "$src_real" "$dst"
+  else
+    echo "  [skip] $dst already exists as a regular file/dir (not overwriting)"
+  fi
+}
+
 link_dir_entries() {
   src_dir="$1"
   dst_dir="$2"
@@ -95,6 +139,10 @@ link_dir_entries() {
     [ -e "$item" ] || continue
     base="$(basename "$item")"
     target="$dst_dir/$base"
+    if [ -f "$item/SKILL.md" ]; then
+      safe_link_skill "$item" "$target"
+      continue
+    fi
     if [ -L "$target" ]; then
       rm -f "$target"
       ln -s "$item" "$target"
@@ -524,38 +572,146 @@ if [ "$EXPLICIT_TARGET" -eq 0 ]; then
   fi
 fi
 
-install_hyperframes_skills() {
-  if [ "$NO_PULL" -eq 1 ] && [ ! -d "$HOME/.agents/skills/hyperframes" ]; then
+link_skill_to_harnesses() {
+  skill_src="$1"
+  skill_name="$(basename "$skill_src")"
+  [ -f "$skill_src/SKILL.md" ] || return 0
+  if [ "$DO_ANTIGRAVITY" -eq 1 ]; then
+    safe_link_skill "$skill_src" "$HOME/.gemini/config/skills/$skill_name"
+  fi
+  if [ "$DO_CODEX" -eq 1 ]; then
+    safe_link_skill "$skill_src" "$HOME/.codex/skills/$skill_name"
+  fi
+  if [ "$DO_CLAUDE" -eq 1 ]; then
+    safe_link_skill "$skill_src" "$HOME/.claude/skills/$skill_name"
+  fi
+  if [ "$DO_CURSOR" -eq 1 ]; then
+    safe_link_skill "$skill_src" "$HOME/.cursor/skills/$skill_name"
+  fi
+}
+
+validate_external_skill_dst() {
+  dst="$1"
+  if [ -L "$dst" ]; then
+    if [ -f "$dst/SKILL.md" ]; then
+      return 0
+    fi
+    echo "  [error] $dst is a broken symlink (remove or repair it and re-run)" >&2
+    [ "$BEST_EFFORT" -eq 1 ] && return 0 || return 1
+  fi
+  if [ -e "$dst" ] && [ ! -f "$dst/SKILL.md" ]; then
+    if [ -d "$dst" ] && [ -z "$(ls -A "$dst" 2>/dev/null)" ]; then
+      return 0
+    fi
+    echo "  [error] $dst exists without SKILL.md and is non-empty (refusing to overwrite)" >&2
+    [ "$BEST_EFFORT" -eq 1 ] && return 0 || return 1
+  fi
+  return 0
+}
+
+copy_external_skill() {
+  src="$1"
+  dst="$2"
+  [ -f "$src/SKILL.md" ] || return 0
+  if [ -L "$dst" ]; then
+    if [ -f "$dst/SKILL.md" ]; then
+      return 0
+    fi
+    echo "  [error] $dst is a broken symlink (remove or repair it and re-run)" >&2
+    [ "$BEST_EFFORT" -eq 1 ] && return 0 || return 1
+  fi
+  if [ -f "$dst/SKILL.md" ]; then
     return 0
   fi
-  if [ ! -d "$HOME/.agents/skills/hyperframes" ] && have git; then
-    echo "==> Installing HyperFrames skills globally from heygen-com/hyperframes..."
-    hf_tmp="$(mktemp -d)"
-    if git clone --depth 1 https://github.com/heygen-com/hyperframes.git "$hf_tmp" >/dev/null 2>&1; then
-      mkdir -p "$HOME/.agents/skills"
-      for s in "$hf_tmp"/skills/*; do
-        [ -d "$s" ] || continue
-        cp -R "$s" "$HOME/.agents/skills/$(basename "$s")"
-      done
-      echo "  [ok] Installed HyperFrames skills into $HOME/.agents/skills"
+  if [ -e "$dst" ]; then
+    if [ -d "$dst" ] && [ -z "$(ls -A "$dst" 2>/dev/null)" ]; then
+      rmdir "$dst"
+    else
+      echo "  [error] $dst exists without SKILL.md and is non-empty (refusing to overwrite)" >&2
+      [ "$BEST_EFFORT" -eq 1 ] && return 0 || return 1
     fi
-    rm -rf "$hf_tmp"
   fi
-  for s in hyperframes hyperframes-cli hyperframes-registry media-use reverse-any-video style-sampling figma slideshow remotion-to-hyperframes; do
-    [ -d "$HOME/.agents/skills/$s" ] || continue
-    if [ "$DO_ANTIGRAVITY" -eq 1 ]; then
-      mkdir -p "$HOME/.gemini/config/skills"
-      ln -sfn "$HOME/.agents/skills/$s" "$HOME/.gemini/config/skills/$s"
-    fi
-    if [ "$DO_CODEX" -eq 1 ]; then
-      mkdir -p "$HOME/.codex/skills"
-      ln -sfn "$HOME/.agents/skills/$s" "$HOME/.codex/skills/$s"
-    fi
-    if [ "$DO_CLAUDE" -eq 1 ]; then
-      mkdir -p "$HOME/.claude/skills"
-      ln -sfn "$HOME/.agents/skills/$s" "$HOME/.claude/skills/$s"
+  cp -RL "$src" "$dst"
+}
+
+install_hyperframes_skills() {
+  hf_skills="hyperframes hyperframes-cli hyperframes-registry media-use reverse-any-video style-sampling figma slideshow remotion-to-hyperframes"
+  need_hf_clone=0
+  for s in $hf_skills; do
+    dst="$HOME/.agents/skills/$s"
+    validate_external_skill_dst "$dst" || return 1
+    if [ ! -f "$dst/SKILL.md" ] && [ ! -L "$dst" ]; then
+      if [ ! -e "$dst" ] || { [ -d "$dst" ] && [ -z "$(ls -A "$dst" 2>/dev/null)" ]; }; then
+        need_hf_clone=1
+      fi
     fi
   done
+  if [ "$need_hf_clone" -eq 1 ] && [ "$OFFLINE" -eq 0 ]; then
+    if ! have git; then
+      echo "  [error] git is required to install HyperFrames skills" >&2
+      [ "$BEST_EFFORT" -eq 1 ] && return 0 || return 1
+    fi
+    echo "==> Installing HyperFrames skills globally from heygen-com/hyperframes..."
+    hf_tmp="$(mktemp -d)"
+    if git clone --depth 1 https://github.com/heygen-com/hyperframes.git "$hf_tmp" >/dev/null 2>&1 &&
+       [ -f "$hf_tmp/skills/hyperframes/SKILL.md" ]; then
+      mkdir -p "$HOME/.agents/skills"
+      copy_err=0
+      for s in "$hf_tmp"/skills/*; do
+        [ -f "$s/SKILL.md" ] || continue
+        sname="$(basename "$s")"
+        copy_external_skill "$s" "$HOME/.agents/skills/$sname" || copy_err=1
+      done
+      rm -rf "$hf_tmp"
+      [ "$copy_err" -eq 0 ] || return 1
+      echo "  [ok] Installed HyperFrames skills into $HOME/.agents/skills"
+    else
+      rm -rf "$hf_tmp"
+      echo "  [error] Failed to clone heygen-com/hyperframes" >&2
+      [ "$BEST_EFFORT" -eq 1 ] && return 0 || return 1
+    fi
+  fi
+  for s in $hf_skills; do
+    [ -f "$HOME/.agents/skills/$s/SKILL.md" ] || continue
+    link_skill_to_harnesses "$HOME/.agents/skills/$s"
+  done
+  return 0
+}
+
+install_taste_skill() {
+  taste_dst="$HOME/.agents/skills/design-taste-frontend"
+  validate_external_skill_dst "$taste_dst" || return 1
+  need_ts_clone=0
+  if [ ! -f "$taste_dst/SKILL.md" ] && [ ! -L "$taste_dst" ]; then
+    if [ ! -e "$taste_dst" ] || { [ -d "$taste_dst" ] && [ -z "$(ls -A "$taste_dst" 2>/dev/null)" ]; }; then
+      need_ts_clone=1
+    fi
+  fi
+  if [ "$need_ts_clone" -eq 1 ] && [ "$OFFLINE" -eq 0 ]; then
+    if ! have git; then
+      echo "  [error] git is required to install design-taste-frontend" >&2
+      [ "$BEST_EFFORT" -eq 1 ] && return 0 || return 1
+    fi
+    echo "==> Installing design-taste-frontend globally from Leonxlnx/taste-skill..."
+    ts_tmp="$(mktemp -d)"
+    if git clone --depth 1 --filter=blob:none --sparse https://github.com/Leonxlnx/taste-skill.git "$ts_tmp" >/dev/null 2>&1 &&
+       git -C "$ts_tmp" sparse-checkout set skills/taste-skill >/dev/null 2>&1 &&
+       [ -f "$ts_tmp/skills/taste-skill/SKILL.md" ]; then
+      mkdir -p "$HOME/.agents/skills"
+      copy_err=0
+      copy_external_skill "$ts_tmp/skills/taste-skill" "$taste_dst" || copy_err=1
+      rm -rf "$ts_tmp"
+      [ "$copy_err" -eq 0 ] || return 1
+      echo "  [ok] Installed design-taste-frontend into $HOME/.agents/skills"
+    else
+      rm -rf "$ts_tmp"
+      echo "  [error] Failed to clone Leonxlnx/taste-skill" >&2
+      [ "$BEST_EFFORT" -eq 1 ] && return 0 || return 1
+    fi
+  fi
+  if [ -f "$taste_dst/SKILL.md" ]; then
+    link_skill_to_harnesses "$taste_dst"
+  fi
   return 0
 }
 
@@ -568,6 +724,7 @@ fi
 if [ "$DO_CODEX" -eq 1 ]; then install_codex; fi
 if [ "$DO_CURSOR" -eq 1 ]; then install_cursor; fi
 install_hyperframes_skills
+install_taste_skill
 apply_hygiene
 
 echo ""

@@ -17,7 +17,7 @@ description: >-
 
 1. **Primary Role - Local Cold Diff Review (`astra review`, max 2 per PR):**
    - **When to run:** Once per PR before pushing or deploying any non-trivial change (`> 10` lines or any backend, money, auth, or UI logic). Skip tiny typo/doc tweaks and never run AI reviews per intermediate slice (run fast local tests only between slices).
-   - **Check #1:** Run `~/.local/bin/astra review --uncommitted --intent "<goal & invariants>" --cd "$repo"` (or `--base main`).
+   - **Check #1:** Resolve the binary (`ASTRA_BIN="${ASTRA_BIN:-$HOME/.local/bin/astra}"; [ -x "$ASTRA_BIN" ] || ASTRA_BIN="<this-skill-dir>/scripts/astra"`) and run `"$ASTRA_BIN" review --uncommitted --intent "<goal & invariants>" --cd "$repo"` (or `--base main`).
    - **S0/S1 vs. S2 cutoff:** Independently verify every finding against real code. Fix proven S0/S1 defects (real user/UI breakages, build/deploy failures, wrong money/unit counts, role/PII leaks, data corruption, or single-fault bugs). Log synthetic simultaneous multi-fault outage races or style nits as non-blocking S2 and ship.
    - **Check #2 (hard cap = 2):** If Check #1 returns `VERDICT: CLEAN`, push and merge on green CI (`1` check total). If Check #1 had proven S0/S1 fixes, run at most `1` final confirmation `astra review`, fix any proven S0/S1 cited there, re-run tests, and ship. Never auto-loop into Check #3 (if a P0 doubt remains, stop and ask the user).
    - **Zero GitHub Codex credits & zero stacked reviewers:** Never comment `@codex review` or `@codex security review` on GitHub PRs, and never stack duplicate Gemini cold-auditor subagents alongside `astra review`.
@@ -52,14 +52,21 @@ Never ask the user to reformat a request.
 
 ## 3. Commands
 
+Set `ASTRA_BIN` once (uses `~/.local/bin/astra` after `install.sh`, or `<this-skill-dir>/scripts/astra` in native plugin installs):
+
+```bash
+ASTRA_BIN="${ASTRA_BIN:-$HOME/.local/bin/astra}"
+[ -x "$ASTRA_BIN" ] || ASTRA_BIN="<this-skill-dir>/scripts/astra"
+```
+
 1. **Delegate UI/UX or architecture exploration (`read-only`, skips code gate automatically):**
    ```bash
-   ~/.local/bin/astra task "$brief" \
+   "$ASTRA_BIN" task "$brief" \
      --skill attention-ui-architect --sandbox read-only --cd "$repo"
    ```
 2. **Delegate implementation with closed-loop `--verify` + cold review gate (`workspace-write`):**
    ```bash
-   ~/.local/bin/astra task --skill design-taste-frontend \
+   "$ASTRA_BIN" task --skill design-taste-frontend \
      --verify "npm run typecheck && npx vitest run && npm run build" \
      --cd "$repo" <<'EOF'
    Outcome: Let mobile readers use every filter without horizontal scrolling.
@@ -71,24 +78,24 @@ Never ask the user to reformat a request.
    EOF
    ```
 3. **Steer or relay human answers (`astra resume`):**
-   - If `status: needs_context` returns, answer repo questions directly via `astra resume "$session_id" "<facts>" --cd "$repo"`.
-   - If `status: needs_input` returns, ask the user, then run `astra resume "$session_id" "<user choice>" --cd "$repo"`.
+   - If `status: needs_context` returns, answer repo questions directly via `"$ASTRA_BIN" resume "$session_id" "<facts>" --cd "$repo"`.
+   - If `status: needs_input` returns, ask the user, then run `"$ASTRA_BIN" resume "$session_id" "<user choice>" --cd "$repo"`.
    - Start a **fresh** `astra task` for unrelated new phases so old context stays clean.
 4. **Independent local cold diff review (`astra review --intent`):**
    ```bash
-   ~/.local/bin/astra review --uncommitted --intent "<goal & non-negotiables>" --cd "$repo"
+   "$ASTRA_BIN" review --uncommitted --intent "<goal & non-negotiables>" --cd "$repo"
    ```
 5. **Measure effectiveness & token efficiency (`astra stats`):**
    ```bash
-   ~/.local/bin/astra stats --since 24h
-   ~/.local/bin/astra stats --brain <conversation-id>
+   "$ASTRA_BIN" stats --since 24h
+   "$ASTRA_BIN" stats --brain <conversation-id>
    ```
    Reports First-Wakeup Clean Rate, Internal Self-Heal Rate, Orchestrator New-Compute & Total Tokens per Task, Mid-Execution Cold-Cache Model Switches, and Polling/View Call Waste (grouped dynamically by whatever models appear in logs).
 6. **Status, cached output & CLI auto-update:**
    ```bash
-   ~/.local/bin/astra
-   ~/.local/bin/astra view "$session_id" --full
-   ~/.local/bin/astra update
+   "$ASTRA_BIN"
+   "$ASTRA_BIN" view "$session_id" --full
+   "$ASTRA_BIN" update
    ```
 
 ## 4. Defaults, Model Inheritance & Quota Exhaustion (`status: quota_exhausted`)

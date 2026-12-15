@@ -91,6 +91,21 @@ function injectLine(skillFile, line, marker) {
   return true;
 }
 
+function compareSemver(a, b) {
+  const pa = String(a || "0.0.0").split(".").map((n) => Number.parseInt(n, 10) || 0);
+  const pb = String(b || "0.0.0").split(".").map((n) => Number.parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] !== pb[i]) return pa[i] - pb[i];
+  }
+  return 0;
+}
+
+function resolveVersion(upstreamVersion, currentManifestPath) {
+  if (!existsSync(currentManifestPath)) return upstreamVersion;
+  const current = JSON.parse(readFileSync(currentManifestPath, "utf8")).version;
+  return compareSemver(upstreamVersion, current) >= 0 ? upstreamVersion : current;
+}
+
 function updateManifestVersion(filePath, version) {
   if (!existsSync(filePath)) return;
   const json = JSON.parse(readFileSync(filePath, "utf8"));
@@ -128,7 +143,7 @@ function resolveUpstreamPstack() {
 const { dir: upstream, cleanup } = resolveUpstreamPstack();
 try {
   const upstreamManifest = JSON.parse(readFileSync(join(upstream, "plugin.json"), "utf8"));
-  const version = upstreamManifest.version;
+  const version = resolveVersion(upstreamManifest.version, join(ROOT, "plugin.json"));
 
   // 1. Refresh shared root skills, docs/guide, assets, LICENSE, and Cursor agents.
   // Preserve local model-agnostic docs/harness/{antigravity,claude-code,codex,generic}.md.
@@ -189,6 +204,17 @@ try {
       )
     ) {
       ccWrapped++;
+    }
+  }
+
+  // 2b. Overlay custom-skills/ into both root skills/ and harness/claude-code/skills/ so native plugin marketplace installs include them too.
+  const customRoot = join(ROOT, "custom-skills");
+  if (existsSync(customRoot)) {
+    for (const name of readdirSync(customRoot)) {
+      const src = join(customRoot, name);
+      if (!existsSync(join(src, "SKILL.md"))) continue;
+      cpSync(src, join(ROOT, "skills", name), { recursive: true });
+      cpSync(src, join(ccRoot, "skills", name), { recursive: true });
     }
   }
 

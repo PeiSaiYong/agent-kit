@@ -53,14 +53,14 @@ In Cursor chat:
 ```text
 /add-plugin PeiSaiYong/agent-kit
 ```
-Or run `./install.sh --cursor` to symlink all 60 skills into `~/.cursor/skills/` and agents into `~/.cursor/agents/`.
+Or run `./install.sh --cursor` to symlink all 112 skills into `~/.cursor/skills/` and agents into `~/.cursor/agents/`.
 
 ---
 
 ## What's Inside
 
-- **`skills/`** — All 60 `pstack` skills (including `/poteto-mode`, 22 playbooks, `/interrogate`, `/arena`, `/swarm`, `/no-comments`, `/setup-pstack`, `/poteto-help`, and all 24 `principle-*` skills).
-- **`custom-skills/`** - Custom skills preserved across upstream `pstack` syncs, including **`astra-orchestrator`** (`~/.local/bin/astra`: local cross-model `astra review` pre-PR gate capped at 2 checks with zero GitHub Codex credits, `astra stats` token telemetry, and opt-in `--verify` tasks without automatic coding routing).
+- **`skills/`** - All 60 `pstack` skills plus the 52 bundled custom skills (112 total in native plugin installs across Antigravity, Claude Code, Codex, and Cursor, including `/poteto-mode`, 22 playbooks, `/interrogate`, `/arena`, `/swarm`, `/no-comments`, `/setup-pstack`, `/poteto-help`, and all 24 `principle-*` skills).
+- **`custom-skills/`** - 52 shared engineering, frontend/UI, cloud, and grounding skills preserved across upstream `pstack` syncs and mirrored into `skills/` and `harness/claude-code/skills/` (including **`astra-orchestrator`**, **`backend-production-seams`**, **`monthly-performance-reports`**, **`opencutaway`**, **`url2mcp`**, **`modern-web-guidance`**, **`attention-ui-architect`**, **`principal-architect`**, **`axi`**, **`colab-operator`**, **`liquid-glass`**, **`langfuse`**, and **`autoresearch`**). Running `install.sh` additionally clones and links the external **`design-taste-frontend`** (`Leonxlnx/taste-skill`) and **`hyperframes`** (`heygen-com/hyperframes`) skill packs across all 4 harnesses.
 - **`docs/harness/`** - 1-page model-agnostic translation adapters so Cursor-authored orchestration skills map cleanly to each client:
   - [`antigravity.md`](./docs/harness/antigravity.md)
   - [`claude-code.md`](./docs/harness/claude-code.md)
@@ -84,4 +84,4 @@ Pulls the latest `pstack` from `cursor/plugins`, regenerates the universal and C
 
 ## License
 
-MIT — Upstream `pstack` skills and guide are copyright Lauren Tan / Cursor ([`cursor/plugins`](https://github.com/cursor/plugins/tree/main/pstack)).
+MIT - Upstream `pstack` skills and guide are copyright Lauren Tan / Cursor ([`cursor/plugins`](https://github.com/cursor/plugins/tree/main/pstack)).
