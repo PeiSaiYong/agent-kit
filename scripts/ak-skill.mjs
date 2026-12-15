@@ -1284,12 +1284,16 @@ function refreshNativePluginsBestEffort(kitDir, homeDir) {
   }
   if (haveCmd("codex")) {
     try {
-      execFileSync("codex", ["plugin", "marketplace", "upgrade", "agent-kit"], {
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-      execFileSync("codex", ["plugin", "add", "pstack@agent-kit"], {
-        stdio: ["ignore", "pipe", "pipe"],
-      });
+      const codexCfgPath = path.join(homeDir, ".codex", "config.toml");
+      const codexCfg = existsSync(codexCfgPath) ? readFileSync(codexCfgPath, "utf8") : "";
+      if (/\[plugins\."pstack@agent-kit"\]\s*[\r\n]+enabled\s*=\s*true\b/.test(codexCfg)) {
+        execFileSync("codex", ["plugin", "marketplace", "upgrade", "agent-kit"], {
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        execFileSync("codex", ["plugin", "add", "pstack@agent-kit"], {
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+      }
     } catch {}
   }
 }

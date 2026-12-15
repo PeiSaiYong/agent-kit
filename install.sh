@@ -665,19 +665,14 @@ install_codex() {
   echo "==> Installing for OpenAI Codex..."
   if have codex; then
     codex update </dev/null >/dev/null 2>&1 || true
-    if codex plugin marketplace list 2>/dev/null | grep -q "agent-kit"; then
-      codex plugin marketplace upgrade agent-kit || true
-    else
-      codex plugin marketplace add "https://github.com/$REPO_SLUG" || true
+    if [ "${ENABLE_CODEX_PSTACK_PLUGIN:-0}" = "1" ]; then
+      if codex plugin marketplace list 2>/dev/null | grep -q "agent-kit"; then
+        codex plugin marketplace upgrade agent-kit || true
+      else
+        codex plugin marketplace add "https://github.com/$REPO_SLUG" || true
+      fi
+      codex plugin add pstack@agent-kit || true
     fi
-    if ! codex plugin add pstack@agent-kit; then
-      echo "  [fallback] codex plugin add unavailable; linking into $HOME/.codex/skills..."
-      link_dir_entries "$KIT_DIR/skills" "$HOME/.codex/skills"
-      echo "  [ok] Linked 60 skills into $HOME/.codex/skills"
-    fi
-  else
-    link_dir_entries "$KIT_DIR/skills" "$HOME/.codex/skills"
-    echo "  [ok] Linked 60 skills into $HOME/.codex/skills"
   fi
   write_model_rule "$HOME/.codex/pstack-models.md" codex
   install_global_rules "$HOME/.codex/AGENTS.md" codex
