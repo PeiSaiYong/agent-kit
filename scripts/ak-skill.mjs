@@ -641,17 +641,23 @@ function bumpAllManifests(kitDir) {
   return nextVersion;
 }
 
+function isIgnoredSkillArtifact(entry) {
+  return (
+    entry === ".git" ||
+    entry === ".DS_Store" ||
+    entry === "node_modules" ||
+    entry === "__pycache__" ||
+    entry.endsWith(".pyc") ||
+    entry.endsWith(".pyo") ||
+    entry.endsWith(".rea.backup")
+  );
+}
+
 function copyCustomSkillClean(srcDir, dstDir, options = {}) {
   const { sanitizeEmDash = false } = options;
   mkdirSync(dstDir, { recursive: true });
   for (const entry of readdirSync(srcDir)) {
-    if (
-      entry === ".git" ||
-      entry === ".DS_Store" ||
-      entry === "node_modules" ||
-      entry === COMMIT_STAMP_FILE ||
-      entry.endsWith(".rea.backup")
-    ) {
+    if (isIgnoredSkillArtifact(entry) || entry === COMMIT_STAMP_FILE) {
       continue;
     }
     const srcPath = path.join(srcDir, entry);
@@ -692,7 +698,7 @@ function mirrorCustomSkill(kitDir, name) {
 function dirSizeBytes(dirPath) {
   let total = 0;
   for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
-    if (entry.name === ".git" || entry.name === ".DS_Store" || entry.name === "node_modules") continue;
+    if (isIgnoredSkillArtifact(entry.name)) continue;
     const full = path.join(dirPath, entry.name);
     const st = lstatSync(full);
     if (st.isSymbolicLink()) continue;
@@ -705,7 +711,7 @@ function dirSizeBytes(dirPath) {
 function copySafeSkillTree(srcDir, dstDir, allowedRootReal, asJson) {
   mkdirSync(dstDir, { recursive: true });
   for (const entry of readdirSync(srcDir)) {
-    if (entry === ".git" || entry === ".DS_Store" || entry === "node_modules" || entry.endsWith(".rea.backup")) {
+    if (isIgnoredSkillArtifact(entry)) {
       continue;
     }
     const srcPath = path.join(srcDir, entry);

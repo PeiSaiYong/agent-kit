@@ -594,6 +594,8 @@ test("sync-repos unifies .agents/.claude/.agent protocols, preserves unmanaged s
     mkdirSync(fakeExtAssets, { recursive: true });
     writeFileSync(path.join(fakeExtAssets, "blob.bin"), "huge");
     symlinkSync(fakeExtAssets, path.join(alphaDir, "assets"));
+    mkdirSync(path.join(alphaDir, "scripts", "__pycache__"), { recursive: true });
+    writeFileSync(path.join(alphaDir, "scripts", "__pycache__", "mod.cpython-314.pyc"), "pyc");
 
     const betaDir = path.join(kitDir, "custom-skills", "beta-skill");
     mkdirSync(betaDir, { recursive: true });
@@ -638,6 +640,7 @@ test("sync-repos unifies .agents/.claude/.agent protocols, preserves unmanaged s
     assert.equal(syncedAlphaMd.includes("\u2014"), false);
     assert.match(syncedAlphaMd, /Alpha - Guide/);
     assert.equal(existsSync(path.join(stdRepo, ".agents", "skills", "alpha-skill", "assets")), false);
+    assert.equal(existsSync(path.join(stdRepo, ".agents", "skills", "alpha-skill", "scripts", "__pycache__")), false);
     // Managed manifest tracks only synced skills (alpha-skill + opencutaway, never unmanaged beta-skill)
     const manifest = JSON.parse(readFileSync(path.join(stdRepo, ".agents", "skills", ".agent-kit-managed.json"), "utf8"));
     assert.deepEqual(manifest.skills, ["alpha-skill", "opencutaway"]);

@@ -17,11 +17,16 @@ ASTRA_BIN = REPO_ROOT / "custom-skills" / "astra-orchestrator" / "scripts" / "as
 
 
 def load_astra_module():
-    loader = importlib.machinery.SourceFileLoader("astra_cli_test", str(ASTRA_BIN))
-    spec = importlib.util.spec_from_loader("astra_cli_test", loader)
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    return mod
+    prev_dont_write = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        loader = importlib.machinery.SourceFileLoader("astra_cli_test", str(ASTRA_BIN))
+        spec = importlib.util.spec_from_loader("astra_cli_test", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        return mod
+    finally:
+        sys.dont_write_bytecode = prev_dont_write
 
 
 def init_git_repo(repo_dir: pathlib.Path, branch: str = "main") -> None:
