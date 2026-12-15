@@ -1037,6 +1037,7 @@ install_external_skills() {
 }
 
 prune_stale_managed_skills
+[ -L "$KIT_DIR/custom-skills/taste-skill/assets" ] && rm -f "$KIT_DIR/custom-skills/taste-skill/assets"
 materialize_custom_skills
 if [ "$DO_ANTIGRAVITY" -eq 1 ]; then install_antigravity; fi
 if [ "$DO_CLAUDE" -eq 1 ]; then install_claude; fi
@@ -1050,13 +1051,8 @@ if [ -f "$HOME/.agents/skills/design-taste-frontend/assets/effects/fx.js" ] && \
    [ -f "$HOME/.agents/skills/design-taste-frontend/assets/system.css" ] && \
    [ -f "$HOME/.agents/skills/design-taste-frontend/assets/starter.html" ]; then
   home_real=$(CDPATH='' cd "$HOME" 2>/dev/null && pwd -P || printf '%s' "$HOME")
-  for taste_dir in "$KIT_DIR/custom-skills/taste-skill" "$HOME/.agents/skills/taste-skill"; do
-    [ -d "$taste_dir" ] || continue
-    if [ "$taste_dir" = "$HOME/.agents/skills/taste-skill" ]; then
-      if [ -L "$taste_dir" ] || [ ! -f "$taste_dir/.agent-kit-commit" ]; then
-        continue
-      fi
-    fi
+  taste_dir="$HOME/.agents/skills/taste-skill"
+  if [ -d "$taste_dir" ] && [ ! -L "$taste_dir" ] && [ -f "$taste_dir/.agent-kit-commit" ]; then
     if [ ! -e "$taste_dir/assets" ]; then
       if [ -L "$taste_dir/assets" ]; then
         atarget=$(readlink "$taste_dir/assets" 2>/dev/null || true)
@@ -1065,14 +1061,16 @@ if [ -f "$HOME/.agents/skills/design-taste-frontend/assets/effects/fx.js" ] && \
             rm -f "$taste_dir/assets"
             ;;
           *)
-            continue
+            taste_dir=""
             ;;
         esac
       fi
-      ln -s "$HOME/.agents/skills/design-taste-frontend/assets" "$taste_dir/assets"
-      echo "  [ok] Hydrated $taste_dir/assets -> $HOME/.agents/skills/design-taste-frontend/assets"
+      if [ -n "$taste_dir" ]; then
+        ln -s "$HOME/.agents/skills/design-taste-frontend/assets" "$taste_dir/assets"
+        echo "  [ok] Hydrated $taste_dir/assets -> $HOME/.agents/skills/design-taste-frontend/assets"
+      fi
     fi
-  done
+  fi
 fi
 apply_hygiene
 
