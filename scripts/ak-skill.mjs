@@ -53,8 +53,11 @@ const VALUE_TAKING_FLAGS = new Set([
   "--limit",
   "--fields",
   "--skill",
+  "--skills",
   "--name",
 ]);
+
+const REPO_MANAGED_MANIFEST = ".agent-kit-managed.json";
 
 const SUBCOMMAND_SPECS = {
   list: {
@@ -71,15 +74,15 @@ const SUBCOMMAND_SPECS = {
     summary: "Inspect one installed skill's metadata, harness links, and SKILL.md",
     flags: ["--full"],
     usage: "ak-skill view <name> [--full]",
-    examples: ["ak-skill view opencutaway", "ak-skill view design-taste-frontend --full"],
+    examples: ["ak-skill view opencutaway", "ak-skill view taste-skill --full"],
   },
   add: {
     summary: "Install a skill from any GitHub, raw SKILL.md, or skills.sh URL into agent-kit and all harnesses",
-    flags: ["--skill", "--name", "--push", "--no-push", "--external"],
-    usage: "ak-skill add <url-or-owner/repo> [--skill <name>] [--name <install-name>] [--push]",
+    flags: ["--skill", "--name", "--push", "--no-push", "--external", "--sync-repos"],
+    usage: "ak-skill add <url-or-owner/repo> [--skill <name>] [--name <install-name>] [--push] [--sync-repos]",
     examples: [
       "ak-skill add https://github.com/owner/repo --push",
-      "ak-skill add https://github.com/owner/repo/tree/main/skills/my-skill --push",
+      "ak-skill add https://github.com/owner/repo/tree/main/skills/my-skill --push --sync-repos",
       "ak-skill add https://skills.sh/owner/repo/my-skill --push",
     ],
   },
@@ -91,15 +94,25 @@ const SUBCOMMAND_SPECS = {
   },
   update: {
     summary: "Pull newer upstream versions for one or all tracked skills and sync mirrors/harnesses",
-    flags: ["--all", "--force", "--push", "--no-push"],
-    usage: "ak-skill update [<name> | --all] [--force] [--push]",
-    examples: ["ak-skill update --all --push", "ak-skill update langfuse --push"],
+    flags: ["--all", "--force", "--push", "--no-push", "--sync-repos"],
+    usage: "ak-skill update [<name> | --all] [--force] [--push] [--sync-repos]",
+    examples: ["ak-skill update --all --push --sync-repos", "ak-skill update langfuse --push"],
   },
   remove: {
     summary: "Delete one or more skills from agent-kit and all 5 local harness directories",
-    flags: ["--push", "--no-push"],
-    usage: "ak-skill remove <name>... [--push]",
-    examples: ["ak-skill remove old-skill --push", "ak-skill remove skill-a skill-b --no-push"],
+    flags: ["--push", "--no-push", "--sync-repos"],
+    usage: "ak-skill remove <name>... [--push] [--sync-repos]",
+    examples: ["ak-skill remove old-skill --push --sync-repos", "ak-skill remove skill-a skill-b --no-push"],
+  },
+  "sync-repos": {
+    summary: "Unify .agents/skills, .claude/skills, and legacy .agent/skills across Git repos and sync shared skills safely",
+    flags: ["--skills", "--dry-run", "--no-sanitize-em-dash"],
+    usage: "ak-skill sync-repos [<repo-path>...] [--skills <csv>] [--dry-run]",
+    examples: [
+      "ak-skill sync-repos ~/SgUni ~/aerostage",
+      "ak-skill sync-repos ~/opencutaway --skills taste-skill --dry-run",
+      "ak-skill sync-repos",
+    ],
   },
   "skill-doc": {
     summary: "Generate or validate custom-skills/manage-skills/SKILL.md from this CLI",
@@ -559,17 +572,21 @@ function collectInventory(kitDir, homeDir) {
 
 // --- Tree Hashing, Mirroring, Manifest Bumping & Harness Linking ---
 
-function computeTreeDigest(dirPath) {
+function computeTreeDigest(dirPath, { includeSymlinks = false, includeGit = false } = {}) {
   if (!existsSync(dirPath)) return "";
   const hash = createHash("sha256");
   function walk(cur, relPrefix) {
     const entries = readdirSync(cur).sort();
     for (const entry of entries) {
-      if (entry === ".git" || entry === ".DS_Store" || entry === COMMIT_STAMP_FILE) continue;
+      if ((!includeGit && entry === ".git") || entry === ".DS_Store" || entry === COMMIT_STAMP_FILE) continue;
       const full = path.join(cur, entry);
       const rel = relPrefix ? `${relPrefix}/${entry}` : entry;
       const lst = lstatSync(full);
-      if (lst.isDirectory()) {
+      if (lst.isSymbolicLink()) {
+        if (includeSymlinks) {
+          hash.update(`L:${rel}:${readlinkSync(full)}\n`);
+        }
+      } else if (lst.isDirectory()) {
         hash.update(`D:${rel}\n`);
         walk(full, rel);
       } else if (lst.isFile()) {
@@ -624,6 +641,40 @@ function bumpAllManifests(kitDir) {
   return nextVersion;
 }
 
+function copyCustomSkillClean(srcDir, dstDir, options = {}) {
+  const { sanitizeEmDash = false } = options;
+  mkdirSync(dstDir, { recursive: true });
+  for (const entry of readdirSync(srcDir)) {
+    if (
+      entry === ".git" ||
+      entry === ".DS_Store" ||
+      entry === "node_modules" ||
+      entry === COMMIT_STAMP_FILE ||
+      entry.endsWith(".rea.backup")
+    ) {
+      continue;
+    }
+    const srcPath = path.join(srcDir, entry);
+    const dstPath = path.join(dstDir, entry);
+    const lst = lstatSync(srcPath);
+    // Never copy local hydration symlinks (e.g. taste-skill/assets -> ~/.agents/skills/design-taste-frontend/assets)
+    if (lst.isSymbolicLink()) continue;
+    if (lst.isDirectory()) {
+      copyCustomSkillClean(srcPath, dstPath, options);
+    } else if (lst.isFile()) {
+      const ext = path.extname(entry).toLowerCase();
+      if (sanitizeEmDash && (ext === ".md" || ext === ".txt")) {
+        const raw = readFileSync(srcPath, "utf8");
+        const clean = raw.replace(/ \u2014 /g, " - ").replace(/\u2014/g, "-");
+        writeFileSync(dstPath, clean, "utf8");
+      } else {
+        cpSync(srcPath, dstPath);
+      }
+      chmodSync(dstPath, lst.mode & 0o777);
+    }
+  }
+}
+
 function mirrorCustomSkill(kitDir, name) {
   const src = path.join(kitDir, "custom-skills", name);
   if (!existsSync(path.join(src, "SKILL.md"))) return;
@@ -634,7 +685,7 @@ function mirrorCustomSkill(kitDir, name) {
     const dst = path.join(dstRoot, name);
     rmSync(dst, { recursive: true, force: true });
     mkdirSync(dstRoot, { recursive: true });
-    cpSync(src, dst, { recursive: true });
+    copyCustomSkillClean(src, dst, { sanitizeEmDash: false });
   }
 }
 
@@ -1617,16 +1668,18 @@ export function generateManageSkillsDoc() {
     "## Commands",
     "",
     '- `node "$HOME/.agent-kit/scripts/ak-skill.mjs"` - Show live installed custom and external skills in TOON format.',
-    '- `node "$HOME/.agent-kit/scripts/ak-skill.mjs" add <url-or-owner/repo> [--skill <name>] [--name <install-name>] --push` - Install a new skill from any URL, link all 4 harnesses, bump plugin manifests, and push to `PeiSaiYong/agent-kit`.',
+    '- `node "$HOME/.agent-kit/scripts/ak-skill.mjs" add <url-or-owner/repo> [--skill <name>] [--name <install-name>] --push [--sync-repos]` - Install a new skill from any URL, link all 4 harnesses, bump plugin manifests, push to `PeiSaiYong/agent-kit`, and optionally sync registered Git repos.',
     '- `node "$HOME/.agent-kit/scripts/ak-skill.mjs" check [--skill <name>]` - Check all tracked skills against live upstream GitHub commits.',
-    '- `node "$HOME/.agent-kit/scripts/ak-skill.mjs" update [<name> | --all] [--force] --push` - Pull newer upstream skill releases and push to `PeiSaiYong/agent-kit`.',
-    '- `node "$HOME/.agent-kit/scripts/ak-skill.mjs" remove <name>... --push` - Delete outdated or unwanted skills from `agent-kit` and all 5 local harness directories.',
+    '- `node "$HOME/.agent-kit/scripts/ak-skill.mjs" update [<name> | --all] [--force] --push [--sync-repos]` - Pull newer upstream skill releases and push to `PeiSaiYong/agent-kit`.',
+    '- `node "$HOME/.agent-kit/scripts/ak-skill.mjs" remove <name>... --push [--sync-repos]` - Delete outdated or unwanted skills from `agent-kit` and all 5 local harness directories.',
+    '- `node "$HOME/.agent-kit/scripts/ak-skill.mjs" sync-repos [<repo-path>...] [--skills <csv>] [--dry-run]` - Unify `.agents/skills`, `.claude/skills -> ../.agents/skills`, and legacy `.agent/skills` across Git repos while preserving unmanaged repo-specific skills.',
     '- `node "$HOME/.agent-kit/scripts/ak-skill.mjs" view <name> [--full]` - Inspect one skill and its `SKILL.md`.',
     "",
     "## Rules",
     "",
     "- Pass `--push` by default so GitHub (`PeiSaiYong/agent-kit`) stays the single source of truth across every laptop and cloud container (use `--no-push` only in unauthenticated sandboxes or dry tests).",
-    "- Skills larger than 4 MB (like `design-taste-frontend`) are automatically registered in `external-skills.json` so `install.sh` sparse-clones them on every container without bloating git.",
+    "- Skills larger than 4 MB (like `design-taste-frontend`) are automatically registered in `external-skills.json` so `install.sh` sparse-clones them on every container without bloating git. `taste-skill` is bundled lightweight without its 34 MB `assets/` pack and hydrates assets on demand via `scripts/hydrate-assets.mjs`.",
+    "- `sync-repos` tracks managed shared skills in `<canonical-skills-dir>/.agent-kit-managed.json` and never overwrites or deletes unmanaged repo-specific skills.",
     "- Always confirm with the user before running `remove` on existing skills unless they explicitly named the skills to delete.",
     "",
   ].join("\n");
@@ -2097,6 +2150,10 @@ async function handleAdd(positionals, flags, kitDir, homeDir, asJson) {
       asJson
     );
 
+    const syncedRepos = flags["sync-repos"]
+      ? syncRegisteredReposIfAny(kitDir, homeDir, asJson)
+      : undefined;
+
     writeOutput(
       {
         action: kitChanged ? "added" : "already-installed (no-op)",
@@ -2104,6 +2161,7 @@ async function handleAdd(positionals, flags, kitDir, homeDir, asJson) {
         pushed: gitRes.pushed,
         commit: gitRes.commit || "-",
         added: installed,
+        ...(syncedRepos ? { syncedRepos } : {}),
         help: doPush
           ? [`Run \`ak-skill view ${installed[0].name}\` to inspect the installed skill`]
           : [`Run \`ak-skill add ${positionals[0]} --push\` to publish to remote agents`],
@@ -2596,6 +2654,9 @@ async function handleUpdate(positionals, flags, kitDir, homeDir, asJson) {
     }
 
     if (updated.length === 0) {
+      const syncedRepos = flags["sync-repos"]
+        ? syncRegisteredReposIfAny(kitDir, homeDir, asJson)
+        : undefined;
       if (doPush && hasPendingManagedSkillPush(kitDir, targetName)) {
         const gitRes = gitCommitAndPushScoped(
           kitDir,
@@ -2611,6 +2672,7 @@ async function handleUpdate(positionals, flags, kitDir, homeDir, asJson) {
             status: `all ${skipped.length} tracked skills are already up to date; pushed pending commit ${gitRes.commit} to origin/main`,
             pushed: gitRes.pushed,
             commit: gitRes.commit || "-",
+            ...(syncedRepos ? { syncedRepos } : {}),
           },
           asJson
         );
@@ -2619,6 +2681,7 @@ async function handleUpdate(positionals, flags, kitDir, homeDir, asJson) {
       writeOutput(
         {
           status: `all ${skipped.length} tracked skills are already up to date (no-op)`,
+          ...(syncedRepos ? { syncedRepos } : {}),
         },
         asJson
       );
@@ -2642,6 +2705,10 @@ async function handleUpdate(positionals, flags, kitDir, homeDir, asJson) {
       asJson
     );
 
+    const syncedRepos = flags["sync-repos"]
+      ? syncRegisteredReposIfAny(kitDir, homeDir, asJson)
+      : undefined;
+
     writeOutput(
       {
         action: "updated",
@@ -2650,6 +2717,7 @@ async function handleUpdate(positionals, flags, kitDir, homeDir, asJson) {
         commit: gitRes.commit || "-",
         count: `${updated.length} updated, ${skipped.length} unchanged`,
         updated,
+        ...(syncedRepos ? { syncedRepos } : {}),
       },
       asJson
     );
@@ -2780,6 +2848,10 @@ function handleRemove(positionals, flags, kitDir, homeDir, asJson) {
     asJson
   );
 
+  const syncedRepos = flags["sync-repos"]
+    ? syncRegisteredReposIfAny(kitDir, homeDir, asJson)
+    : undefined;
+
   writeOutput(
     {
       action: "removed",
@@ -2788,6 +2860,662 @@ function handleRemove(positionals, flags, kitDir, homeDir, asJson) {
       pushed: gitRes.pushed,
       commit: gitRes.commit || "-",
       results,
+      ...(syncedRepos ? { syncedRepos } : {}),
+    },
+    asJson
+  );
+}
+
+// --- Cross-Repo 4-App Skill Directory Protocol Unification (`sync-repos`) ---
+
+function getRepoRegistryPath(homeDir) {
+  return path.join(homeDir, ".agents", ".agent-kit-repos.json");
+}
+
+function loadRegisteredRepos(homeDir) {
+  const reg = readJsonIfExists(getRepoRegistryPath(homeDir), { version: 1, repos: [] });
+  return Array.isArray(reg.repos) ? reg.repos.filter((p) => typeof p === "string" && p.trim()) : [];
+}
+
+function registerSyncedRepoIfPersistent(homeDir, repoReal) {
+  const tmpReal = (() => {
+    try {
+      return realpathSync(os.tmpdir());
+    } catch {
+      return os.tmpdir();
+    }
+  })();
+  if (repoReal === tmpReal || repoReal.startsWith(`${tmpReal}${path.sep}`)) return;
+  const gitEntry = path.join(repoReal, ".git");
+  try {
+    // Only register main checkouts (.git is a directory), never temporary git worktrees (.git is a file)
+    if (!lstatSync(gitEntry).isDirectory()) return;
+  } catch {
+    return;
+  }
+  const existing = new Set(loadRegisteredRepos(homeDir));
+  if (existing.has(repoReal)) return;
+  existing.add(repoReal);
+  writeJsonPretty(getRepoRegistryPath(homeDir), {
+    version: 1,
+    repos: [...existing].sort(),
+  });
+}
+
+function resolveCanonicalRepoSkillsDir(repoReal, asJson) {
+  const agentsDir = path.join(repoReal, ".agents");
+  let agentsDirLst = null;
+  try {
+    agentsDirLst = lstatSync(agentsDir);
+  } catch (err) {
+    if (err?.code !== "ENOENT") throw err;
+  }
+  if (agentsDirLst) {
+    if (agentsDirLst.isSymbolicLink()) {
+      assertInsideRepoBoundary(agentsDir, repoReal, ".agents", asJson);
+    } else if (!agentsDirLst.isDirectory()) {
+      emitError(
+        `${agentsDir} exists and is not a directory`,
+        "remove or rename the conflicting file at .agents",
+        1,
+        asJson
+      );
+    }
+  }
+
+  const agentsSkillsPath = path.join(repoReal, ".agents", "skills");
+  let lst = null;
+  try {
+    lst = lstatSync(agentsSkillsPath);
+  } catch (err) {
+    if (err?.code !== "ENOENT") throw err;
+  }
+  if (lst && lst.isSymbolicLink()) {
+    const targetReal = assertInsideRepoBoundary(agentsSkillsPath, repoReal, ".agents/skills", asJson);
+    const rel = path.relative(repoReal, targetReal).split(path.sep).join("/");
+    return { canonicalAbs: targetReal, canonicalRel: rel, agentsSymlinkPreserved: true };
+  }
+  if (lst && !lst.isDirectory()) {
+    emitError(
+      `${agentsSkillsPath} exists and is not a directory`,
+      "remove or rename the conflicting file at .agents/skills",
+      1,
+      asJson
+    );
+  }
+  const resolvedAgentsDir = agentsDirLst ? assertInsideRepoBoundary(agentsDir, repoReal, ".agents", asJson) : agentsDir;
+  const canonicalAbs = path.join(resolvedAgentsDir, "skills");
+  const canonicalRel = path.relative(repoReal, canonicalAbs).split(path.sep).join("/");
+  return { canonicalAbs, canonicalRel, agentsSymlinkPreserved: false };
+}
+
+function assertNoEscapingRelativeSymlinks(dirPath, rootReal, label, asJson) {
+  for (const entry of readdirSync(dirPath)) {
+    const full = path.join(dirPath, entry);
+    const lst = lstatSync(full);
+    if (lst.isSymbolicLink()) {
+      const rawTarget = readlinkSync(full);
+      if (!path.isAbsolute(rawTarget)) {
+        const resolved = path.resolve(dirPath, rawTarget);
+        if (resolved !== rootReal && !resolved.startsWith(`${rootReal}${path.sep}`)) {
+          emitError(
+            `refusing to migrate ${label} because relative symlink "${entry}" -> "${rawTarget}" escapes the skill directory`,
+            `resolve or move "${entry}" before running sync-repos`,
+            1,
+            asJson
+          );
+        }
+      }
+    } else if (lst.isDirectory()) {
+      assertNoEscapingRelativeSymlinks(full, rootReal, label, asJson);
+    }
+  }
+}
+
+function assertInsideRepoBoundary(targetPath, repoReal, label, asJson) {
+  let realTarget;
+  try {
+    realTarget = realpathSync(targetPath);
+  } catch {
+    emitError(
+      `${label} is a broken symlink in ${repoReal}`,
+      `fix or remove the broken symlink at ${label} before running sync-repos`,
+      1,
+      asJson
+    );
+  }
+  if (realTarget !== repoReal && !realTarget.startsWith(`${repoReal}${path.sep}`)) {
+    emitError(
+      `refusing to modify ${label} because it resolves outside repository boundary (${realTarget})`,
+      "replace external symlinks with repo-local directories before running sync-repos",
+      1,
+      asJson
+    );
+  }
+  return realTarget;
+}
+
+function planProtocolSkillsLink(
+  repoReal,
+  parentRel,
+  canonicalAbs,
+  canonicalRel,
+  priorPlannedMigrations,
+  asJson
+) {
+  const parentAbs = path.join(repoReal, parentRel);
+  let parentLst = null;
+  try {
+    parentLst = lstatSync(parentAbs);
+  } catch (err) {
+    if (err?.code !== "ENOENT") throw err;
+  }
+  let parentReal = parentAbs;
+  if (parentLst) {
+    if (parentLst.isSymbolicLink()) {
+      parentReal = assertInsideRepoBoundary(parentAbs, repoReal, parentRel, asJson);
+    } else if (!parentLst.isDirectory()) {
+      emitError(
+        `refusing to write under ${parentRel} because it is not a directory in ${repoReal}`,
+        `remove or rename ${parentRel} before running sync-repos`,
+        1,
+        asJson
+      );
+    }
+  }
+
+  const parentRealRel = path.relative(repoReal, parentReal).split(path.sep).join("/");
+  const linkAbs = path.join(parentReal, "skills");
+  const expectedTarget = path.posix.relative(parentRealRel, canonicalRel);
+  const canonicalReal = existsSync(canonicalAbs) ? realpathSync(canonicalAbs) : canonicalAbs;
+
+  let lst = null;
+  try {
+    lst = lstatSync(linkAbs);
+  } catch (err) {
+    if (err?.code !== "ENOENT") throw err;
+  }
+
+  if (!lst) {
+    return {
+      action: "create",
+      parentAbs,
+      linkAbs,
+      expectedTarget,
+      toMigrate: [],
+      status: `created->${expectedTarget}`,
+    };
+  }
+
+  if (lst.isSymbolicLink()) {
+    const curTarget = readlinkSync(linkAbs);
+    if (curTarget === expectedTarget) {
+      return {
+        action: "noop",
+        parentAbs,
+        linkAbs,
+        expectedTarget,
+        toMigrate: [],
+        status: `ok->${expectedTarget}`,
+      };
+    }
+    let curReal = "";
+    try {
+      curReal = realpathSync(linkAbs);
+    } catch {}
+    if (curReal && curReal === canonicalReal) {
+      return {
+        action: "repoint",
+        parentAbs,
+        linkAbs,
+        expectedTarget,
+        toMigrate: [],
+        status: `repointed->${expectedTarget}`,
+      };
+    }
+    emitError(
+      `refusing to replace custom symlink ${parentRel}/skills -> ${curTarget} in ${repoReal}`,
+      `point ${parentRel}/skills to ${expectedTarget} manually or remove it first`,
+      1,
+      asJson
+    );
+  }
+
+  if (!lst.isDirectory()) {
+    emitError(
+      `refusing to replace non-directory file at ${parentRel}/skills in ${repoReal}`,
+      `remove ${parentRel}/skills manually before running sync-repos`,
+      1,
+      asJson
+    );
+  }
+
+  // S0 guard: if this real directory IS the canonical directory itself (e.g. .agents/skills -> ../.claude/skills), preserve it!
+  const linkReal = assertInsideRepoBoundary(linkAbs, repoReal, `${parentRel}/skills`, asJson);
+  if (linkReal === canonicalReal) {
+    return {
+      action: "noop",
+      parentAbs,
+      linkAbs,
+      expectedTarget,
+      toMigrate: [],
+      status: "canonical",
+    };
+  }
+
+  // Real directory (e.g. envoy's .claude/skills): verify every entry can be safely migrated or deduplicated
+  const toMigrate = [];
+  for (const entry of readdirSync(linkAbs)) {
+    if (entry === ".DS_Store") continue;
+    const childPath = path.join(linkAbs, entry);
+    const childLst = lstatSync(childPath);
+    if (childLst.isSymbolicLink()) {
+      const resolvedLink = path.resolve(linkAbs, readlinkSync(childPath));
+      let childTargetReal = resolvedLink;
+      try {
+        childTargetReal = realpathSync(childPath);
+      } catch {}
+      // Only redundant if the symlink points to the EXACT same-named skill in canonicalAbs (never drop named aliases!)
+      const expectedSameNameAbs = path.join(canonicalAbs, entry);
+      const expectedSameNameReal = path.join(canonicalReal, entry);
+      const isExactSameNameLink =
+        childTargetReal === expectedSameNameReal ||
+        childTargetReal === expectedSameNameAbs ||
+        resolvedLink === expectedSameNameAbs ||
+        resolvedLink === expectedSameNameReal;
+      if (!isExactSameNameLink) {
+        emitError(
+          `refusing to remove ${parentRel}/skills because symlink "${entry}" does not point to ${canonicalRel}/${entry}`,
+          `move or resolve alias "${entry}" in ${canonicalRel} first`,
+          1,
+          asJson
+        );
+      }
+      continue;
+    }
+
+    const dstInCanonical = path.join(canonicalAbs, entry);
+    let dstLst = null;
+    try {
+      dstLst = lstatSync(dstInCanonical);
+    } catch (err) {
+      if (err?.code !== "ENOENT") throw err;
+    }
+
+    // Check against earlier planned migrations case-insensitively (e.g. .claude/skills/Foo vs .agent/skills/foo) BEFORE any mutation
+    const priorMig = priorPlannedMigrations.get(entry.toLowerCase());
+    const comparePath = dstLst ? dstInCanonical : priorMig ? priorMig.childPath : null;
+    const compareLst = dstLst || (priorMig ? priorMig.childLst : null);
+
+    if (!compareLst) {
+      if (childLst.isDirectory()) {
+        assertNoEscapingRelativeSymlinks(childPath, realpathSync(childPath), `${parentRel}/skills/${entry}`, asJson);
+      }
+      toMigrate.push({ entry, childPath, childLst, dstInCanonical, isDir: childLst.isDirectory() });
+    } else if (childLst.isDirectory() && compareLst.isDirectory()) {
+      if (
+        computeTreeDigest(childPath, { includeSymlinks: true, includeGit: true }) !==
+        computeTreeDigest(comparePath, { includeSymlinks: true, includeGit: true })
+      ) {
+        emitError(
+          `conflict: ${parentRel}/skills/${entry} differs from existing/staged ${entry} in ${repoReal}`,
+          "reconcile the two copies manually before running sync-repos",
+          1,
+          asJson
+        );
+      }
+    } else if (childLst.isFile() && compareLst.isFile()) {
+      if (!readFileSync(childPath).equals(readFileSync(comparePath))) {
+        emitError(
+          `conflict: ${parentRel}/skills/${entry} differs from existing/staged ${entry} in ${repoReal}`,
+          "reconcile the two files manually before running sync-repos",
+          1,
+          asJson
+        );
+      }
+    } else {
+      emitError(
+        `conflict: type mismatch for ${parentRel}/skills/${entry} in ${repoReal}`,
+        "reconcile manually before running sync-repos",
+        1,
+        asJson
+      );
+    }
+  }
+
+  return {
+    action: "unify",
+    parentAbs,
+    linkAbs,
+    expectedTarget,
+    toMigrate,
+    status: `unified->${expectedTarget}`,
+  };
+}
+
+function applyProtocolSkillsPlan(plan, canonicalAbs) {
+  if (plan.action === "noop") return;
+  if (plan.action === "create") {
+    mkdirSync(plan.parentAbs, { recursive: true });
+    symlinkSync(plan.expectedTarget, plan.linkAbs);
+    return;
+  }
+  if (plan.action === "repoint") {
+    unlinkSync(plan.linkAbs);
+    symlinkSync(plan.expectedTarget, plan.linkAbs);
+    return;
+  }
+  if (plan.action === "unify") {
+    mkdirSync(canonicalAbs, { recursive: true });
+    for (const item of plan.toMigrate) {
+      cpSync(item.childPath, item.dstInCanonical, { recursive: item.isDir, verbatimSymlinks: true });
+    }
+    rmSync(plan.linkAbs, { recursive: true, force: true });
+    symlinkSync(plan.expectedTarget, plan.linkAbs);
+  }
+}
+
+function syncSingleRepo(repoPath, desiredSkills, options, kitDir, homeDir, asJson) {
+  const { dryRun, sanitizeEmDash, isSubset } = options;
+  const expanded = repoPath.startsWith("~/") ? path.join(homeDir, repoPath.slice(2)) : repoPath;
+  const resolvedInput = path.resolve(expanded);
+  if (!existsSync(resolvedInput) || !statSync(resolvedInput).isDirectory()) {
+    emitError(
+      `repository path does not exist or is not a directory: ${repoPath}`,
+      SUBCOMMAND_SPECS["sync-repos"].usage,
+      1,
+      asJson
+    );
+  }
+  const repoReal = realpathSync(resolvedInput);
+  const { canonicalAbs, canonicalRel } = resolveCanonicalRepoSkillsDir(repoReal, asJson);
+
+  // Two-phase Plan -> Apply for BOTH .claude/skills and legacy .agent/skills so conflicts fail before any write
+  const plannedMigrations = new Map();
+  const claudePlan = planProtocolSkillsLink(
+    repoReal,
+    ".claude",
+    canonicalAbs,
+    canonicalRel,
+    plannedMigrations,
+    asJson
+  );
+  for (const m of claudePlan.toMigrate) plannedMigrations.set(m.entry.toLowerCase(), m);
+
+  let legacyPlan = null;
+  let legacyAgentStatus = "absent";
+  const legacyAgentDir = path.join(repoReal, ".agent");
+  let legacyAgentLst = null;
+  try {
+    legacyAgentLst = lstatSync(legacyAgentDir);
+  } catch (err) {
+    if (err?.code !== "ENOENT") throw err;
+  }
+  if (legacyAgentLst && (legacyAgentLst.isDirectory() || legacyAgentLst.isSymbolicLink())) {
+    legacyPlan = planProtocolSkillsLink(
+      repoReal,
+      ".agent",
+      canonicalAbs,
+      canonicalRel,
+      plannedMigrations,
+      asJson
+    );
+    for (const m of legacyPlan.toMigrate) plannedMigrations.set(m.entry.toLowerCase(), m);
+    legacyAgentStatus = legacyPlan.status;
+  }
+
+  const manifestPath = path.join(canonicalAbs, REPO_MANAGED_MANIFEST);
+  let manifestLst = null;
+  try {
+    manifestLst = lstatSync(manifestPath);
+  } catch (err) {
+    if (err?.code !== "ENOENT") throw err;
+  }
+  if (manifestLst && manifestLst.isSymbolicLink()) {
+    emitError(
+      `refusing to follow symlinked ${canonicalRel}/${REPO_MANAGED_MANIFEST} in ${repoReal}`,
+      `remove the symlink at ${canonicalRel}/${REPO_MANAGED_MANIFEST} before running sync-repos`,
+      1,
+      asJson
+    );
+  }
+
+  if (!dryRun) {
+    mkdirSync(canonicalAbs, { recursive: true });
+    applyProtocolSkillsPlan(claudePlan, canonicalAbs);
+    if (legacyPlan) applyProtocolSkillsPlan(legacyPlan, canonicalAbs);
+  }
+
+  const migratedNames = new Set([...plannedMigrations.values()].map((m) => m.entry.toLowerCase()));
+  const claudeRes = {
+    status: claudePlan.status,
+    migrated: claudePlan.toMigrate.map((m) => m.entry),
+  };
+
+  const existingManifest = readJsonIfExists(manifestPath, null);
+  const prevManagedList = Array.isArray(existingManifest?.skills) ? existingManifest.skills : [];
+  for (const prevName of prevManagedList) {
+    validateSkillName(prevName, asJson);
+  }
+  const previouslyManaged = new Set(prevManagedList);
+
+  const added = [];
+  const updated = [];
+  const unchanged = [];
+  const preservedUnmanaged = [];
+  const pruned = [];
+  const nextManaged = new Set(isSubset ? previouslyManaged : []);
+
+  const tmpStageRoot = mkdtempSync(path.join(os.tmpdir(), "ak-skill-repo-sync-"));
+  try {
+    for (const skillName of desiredSkills) {
+      const srcDir = path.join(kitDir, "custom-skills", skillName);
+      const dstDir = path.join(canonicalAbs, skillName);
+
+      let dstLst = null;
+      try {
+        dstLst = lstatSync(dstDir);
+      } catch {}
+
+      if ((dstLst || migratedNames.has(skillName.toLowerCase())) && !previouslyManaged.has(skillName)) {
+        preservedUnmanaged.push(skillName);
+        continue;
+      }
+
+      const stageDir = path.join(tmpStageRoot, skillName);
+      copyCustomSkillClean(srcDir, stageDir, { sanitizeEmDash });
+
+      if (dstLst && dstLst.isDirectory()) {
+        const beforeDigest = computeTreeDigest(dstDir);
+        const afterDigest = computeTreeDigest(stageDir);
+        if (beforeDigest === afterDigest) {
+          unchanged.push(skillName);
+          nextManaged.add(skillName);
+          continue;
+        }
+        if (!dryRun) {
+          rmSync(dstDir, { recursive: true, force: true });
+          cpSync(stageDir, dstDir, { recursive: true });
+        }
+        updated.push(skillName);
+        nextManaged.add(skillName);
+      } else {
+        if (!dryRun) {
+          if (dstLst) rmSync(dstDir, { recursive: true, force: true });
+          mkdirSync(canonicalAbs, { recursive: true });
+          cpSync(stageDir, dstDir, { recursive: true });
+        }
+        added.push(skillName);
+        nextManaged.add(skillName);
+      }
+    }
+
+    if (!isSubset) {
+      const desiredSet = new Set(desiredSkills);
+      for (const oldName of previouslyManaged) {
+        if (!desiredSet.has(oldName)) {
+          const oldPath = path.join(canonicalAbs, oldName);
+          let oldLst = null;
+          try {
+            oldLst = lstatSync(oldPath);
+          } catch (err) {
+            if (err?.code !== "ENOENT") throw err;
+          }
+          if (oldLst) {
+            if (!dryRun) rmSync(oldPath, { recursive: true, force: true });
+            pruned.push(oldName);
+          }
+        }
+      }
+    }
+  } finally {
+    rmSync(tmpStageRoot, { recursive: true, force: true });
+  }
+
+  const sortedManaged = [...nextManaged].sort();
+  const prevSorted = [...previouslyManaged].sort();
+  const manifestChanged =
+    !existingManifest ||
+    JSON.stringify(sortedManaged) !== JSON.stringify(prevSorted) ||
+    added.length > 0 ||
+    updated.length > 0 ||
+    pruned.length > 0;
+
+  if (manifestChanged && !dryRun) {
+    const pluginJson = readJsonIfExists(path.join(kitDir, "plugin.json"), { version: "0.15.55" });
+    writeJsonPretty(manifestPath, {
+      version: 1,
+      source: "PeiSaiYong/agent-kit",
+      kitVersion: pluginJson.version,
+      skills: sortedManaged,
+    });
+  }
+
+  if (!dryRun) {
+    registerSyncedRepoIfPersistent(homeDir, repoReal);
+  }
+
+  return {
+    repo: collapseHome(repoReal, homeDir),
+    canonical: canonicalRel,
+    claudeLink: claudeRes.status,
+    legacyAgentLink: legacyAgentStatus,
+    added: added.length,
+    updated: updated.length,
+    unchanged: unchanged.length,
+    pruned: pruned.length,
+    preservedUnmanaged: preservedUnmanaged.length,
+    migratedFromClaude: claudeRes.migrated.length,
+  };
+}
+
+function getAllCustomSkillNames(kitDir) {
+  const customDir = path.join(kitDir, "custom-skills");
+  if (!existsSync(customDir)) return [];
+  return readdirSync(customDir)
+    .filter((n) => existsSync(path.join(customDir, n, "SKILL.md")))
+    .sort();
+}
+
+function requireValidKitCustomSkills(kitDir, asJson) {
+  const manifestFile = path.join(kitDir, "plugin.json");
+  const customDir = path.join(kitDir, "custom-skills");
+  if (!existsSync(manifestFile) || !existsSync(customDir) || !statSync(customDir).isDirectory()) {
+    emitError(
+      `valid agent-kit checkout (plugin.json + custom-skills/) not found at ${kitDir}`,
+      "pass a valid --kit-dir pointing to PeiSaiYong/agent-kit before running sync-repos",
+      1,
+      asJson
+    );
+  }
+  const allCustom = getAllCustomSkillNames(kitDir);
+  if (allCustom.length === 0) {
+    emitError(
+      `no custom skills found in ${customDir} (refusing to prune target repositories)`,
+      "verify --kit-dir points to a valid PeiSaiYong/agent-kit checkout",
+      1,
+      asJson
+    );
+  }
+  return allCustom;
+}
+
+function syncRegisteredReposIfAny(kitDir, homeDir, asJson) {
+  const repos = loadRegisteredRepos(homeDir).filter((r) => existsSync(r));
+  if (repos.length === 0) return [];
+  const desired = requireValidKitCustomSkills(kitDir, asJson);
+  return repos.map((r) =>
+    syncSingleRepo(
+      r,
+      desired,
+      { dryRun: false, sanitizeEmDash: true, isSubset: false },
+      kitDir,
+      homeDir,
+      asJson
+    )
+  );
+}
+
+function handleSyncRepos(positionals, flags, kitDir, homeDir, asJson) {
+  let targets = positionals;
+  if (targets.length === 0) {
+    const reg = loadRegisteredRepos(homeDir);
+    targets = reg.filter((r) => existsSync(r));
+  }
+  if (targets.length === 0) {
+    emitError(
+      "sync-repos requires at least 1 repository path (no existing registered repos found)",
+      SUBCOMMAND_SPECS["sync-repos"].usage,
+      2,
+      asJson
+    );
+  }
+
+  const allCustom = requireValidKitCustomSkills(kitDir, asJson);
+  const allCustomSet = new Set(allCustom);
+  let desiredSkills = allCustom;
+  let isSubset = false;
+  if (flags.skills) {
+    isSubset = true;
+    const requested = flags.skills
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (requested.length === 0) {
+      emitError("--skills must list at least one skill name", SUBCOMMAND_SPECS["sync-repos"].usage, 2, asJson);
+    }
+    for (const s of requested) {
+      validateSkillName(s, asJson);
+      if (!allCustomSet.has(s)) {
+        emitError(
+          `skill "${s}" not found in custom-skills/`,
+          `available custom skills: ${allCustom.join(", ")}`,
+          1,
+          asJson
+        );
+      }
+    }
+    desiredSkills = [...new Set(requested)].sort();
+  }
+
+  const dryRun = Boolean(flags["dry-run"]);
+  const sanitizeEmDash = !Boolean(flags["no-sanitize-em-dash"]);
+  const results = targets.map((repoPath) =>
+    syncSingleRepo(
+      repoPath,
+      desiredSkills,
+      { dryRun, sanitizeEmDash, isSubset },
+      kitDir,
+      homeDir,
+      asJson
+    )
+  );
+
+  writeOutput(
+    {
+      action: dryRun ? "sync-repos (dry-run)" : "synced-repos",
+      skillsTargeted: desiredSkills.length,
+      repos: results,
     },
     asJson
   );
@@ -2885,6 +3613,9 @@ async function main() {
       break;
     case "remove":
       handleRemove(positionals, flags, kitDir, homeDir, asJson);
+      break;
+    case "sync-repos":
+      handleSyncRepos(positionals, flags, kitDir, homeDir, asJson);
       break;
     case "skill-doc":
       handleSkillDoc(positionals, flags, kitDir, homeDir, asJson);

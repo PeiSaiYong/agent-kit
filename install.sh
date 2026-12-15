@@ -910,6 +910,18 @@ install_custom_bins
 if [ "$DO_CODEX" -eq 1 ]; then install_codex; fi
 if [ "$DO_CURSOR" -eq 1 ]; then install_cursor; fi
 install_external_skills
+if [ -f "$HOME/.agents/skills/design-taste-frontend/assets/effects/fx.js" ] && \
+   [ -f "$HOME/.agents/skills/design-taste-frontend/assets/effects/pick.js" ] && \
+   [ -f "$HOME/.agents/skills/design-taste-frontend/assets/layout/check.mjs" ] && \
+   [ -f "$HOME/.agents/skills/design-taste-frontend/assets/system.css" ] && \
+   [ -f "$HOME/.agents/skills/design-taste-frontend/assets/starter.html" ] && \
+   [ -d "$KIT_DIR/custom-skills/taste-skill" ]; then
+  if [ ! -e "$KIT_DIR/custom-skills/taste-skill/assets" ]; then
+    [ -L "$KIT_DIR/custom-skills/taste-skill/assets" ] && rm -f "$KIT_DIR/custom-skills/taste-skill/assets"
+    ln -s "$HOME/.agents/skills/design-taste-frontend/assets" "$KIT_DIR/custom-skills/taste-skill/assets"
+    echo "  [ok] Hydrated taste-skill/assets -> $HOME/.agents/skills/design-taste-frontend/assets"
+  fi
+fi
 apply_hygiene
 
 echo ""

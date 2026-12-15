@@ -7,6 +7,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -574,6 +575,285 @@ test("install.sh honors external-skills.json removals and refreshes stale extern
     assert.match(readFileSync(path.join(freshHome, ".agents", "skills", "big-design", "SKILL.md"), "utf8"), /Version 3/);
 
     assert.equal(generateManageSkillsDoc().includes("\u2014"), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("sync-repos unifies .agents/.claude/.agent protocols, preserves unmanaged skills, deduplicates envoy layouts, and sanitizes em-dashes", () => {
+  const { root, kitDir, homeDir } = createSandboxKit();
+  try {
+    // Seed 2 custom skills in kit: alpha-skill (with em-dash + symlinked assets/) and beta-skill
+    const alphaDir = path.join(kitDir, "custom-skills", "alpha-skill");
+    mkdirSync(alphaDir, { recursive: true });
+    writeFileSync(
+      path.join(alphaDir, "SKILL.md"),
+      "---\nname: alpha-skill\ndescription: Alpha \u2014 test skill\n---\n# Alpha \u2014 Guide\n"
+    );
+    const fakeExtAssets = path.join(root, "huge-assets");
+    mkdirSync(fakeExtAssets, { recursive: true });
+    writeFileSync(path.join(fakeExtAssets, "blob.bin"), "huge");
+    symlinkSync(fakeExtAssets, path.join(alphaDir, "assets"));
+
+    const betaDir = path.join(kitDir, "custom-skills", "beta-skill");
+    mkdirSync(betaDir, { recursive: true });
+    writeFileSync(
+      path.join(betaDir, "SKILL.md"),
+      "---\nname: beta-skill\ndescription: Beta skill\n---\n# Beta\n"
+    );
+
+    // 1. Standard repo with an unmanaged repo skill + legacy .agent/
+    const stdRepo = path.join(root, "std-repo");
+    mkdirSync(path.join(stdRepo, ".agents", "skills", "repo-only"), { recursive: true });
+    writeFileSync(path.join(stdRepo, ".agents", "skills", "repo-only", "SKILL.md"), "---\nname: repo-only\n---\n# Mine\n");
+    mkdirSync(path.join(stdRepo, ".agents", "skills", "beta-skill"), { recursive: true });
+    writeFileSync(path.join(stdRepo, ".agents", "skills", "beta-skill", "SKILL.md"), "---\nname: beta-skill\n---\n# Local custom beta\n");
+    mkdirSync(path.join(stdRepo, ".agent"), { recursive: true });
+
+    // Dry-run must make zero writes
+    const dryRes = runCli(["sync-repos", stdRepo, "--dry-run", "--json", "--kit-dir", kitDir, "--home-dir", homeDir]);
+    assert.equal(dryRes.status, 0, dryRes.stdout + dryRes.stderr);
+    const dryOut = JSON.parse(dryRes.stdout);
+    assert.equal(dryOut.repos[0].added, 2);
+    assert.equal(dryOut.repos[0].preservedUnmanaged, 1);
+    assert.equal(existsSync(path.join(stdRepo, ".claude", "skills")), false);
+    assert.equal(existsSync(path.join(stdRepo, ".agents", "skills", "alpha-skill")), false);
+
+    // Real sync on stdRepo
+    const stdRes = runCli(["sync-repos", stdRepo, "--json", "--kit-dir", kitDir, "--home-dir", homeDir]);
+    assert.equal(stdRes.status, 0, stdRes.stdout + stdRes.stderr);
+    const stdOut = JSON.parse(stdRes.stdout);
+    assert.equal(stdOut.repos[0].canonical, ".agents/skills");
+    assert.equal(stdOut.repos[0].claudeLink, "created->../.agents/skills");
+    assert.equal(stdOut.repos[0].legacyAgentLink, "created->../.agents/skills");
+    assert.equal(stdOut.repos[0].added, 2);
+    assert.equal(stdOut.repos[0].preservedUnmanaged, 1);
+    assert.equal(readlinkSync(path.join(stdRepo, ".claude", "skills")), "../.agents/skills");
+    assert.equal(readlinkSync(path.join(stdRepo, ".agent", "skills")), "../.agents/skills");
+    // Unmanaged beta-skill & repo-only preserved untouched
+    assert.match(readFileSync(path.join(stdRepo, ".agents", "skills", "beta-skill", "SKILL.md"), "utf8"), /Local custom beta/);
+    assert.equal(existsSync(path.join(stdRepo, ".agents", "skills", "repo-only", "SKILL.md")), true);
+    // alpha-skill synced with em-dashes sanitized and symlinked assets/ skipped
+    const syncedAlphaMd = readFileSync(path.join(stdRepo, ".agents", "skills", "alpha-skill", "SKILL.md"), "utf8");
+    assert.equal(syncedAlphaMd.includes("\u2014"), false);
+    assert.match(syncedAlphaMd, /Alpha - Guide/);
+    assert.equal(existsSync(path.join(stdRepo, ".agents", "skills", "alpha-skill", "assets")), false);
+    // Managed manifest tracks only synced skills (alpha-skill + opencutaway, never unmanaged beta-skill)
+    const manifest = JSON.parse(readFileSync(path.join(stdRepo, ".agents", "skills", ".agent-kit-managed.json"), "utf8"));
+    assert.deepEqual(manifest.skills, ["alpha-skill", "opencutaway"]);
+
+    // 2. url2mcp-style repo (.agents/skills -> ../skills) preserves layout & existing skills/url2mcp
+    const url2mcpRepo = path.join(root, "url2mcp-repo");
+    mkdirSync(path.join(url2mcpRepo, "skills", "url2mcp"), { recursive: true });
+    writeFileSync(path.join(url2mcpRepo, "skills", "url2mcp", "SKILL.md"), "---\nname: url2mcp\n---\n# Canonical\n");
+    mkdirSync(path.join(url2mcpRepo, ".agents"), { recursive: true });
+    symlinkSync("../skills", path.join(url2mcpRepo, ".agents", "skills"));
+    const uRes = runCli(["sync-repos", url2mcpRepo, "--json", "--kit-dir", kitDir, "--home-dir", homeDir]);
+    assert.equal(uRes.status, 0, uRes.stdout + uRes.stderr);
+    const uOut = JSON.parse(uRes.stdout);
+    assert.equal(uOut.repos[0].canonical, "skills");
+    assert.equal(uOut.repos[0].claudeLink, "created->../skills");
+    assert.equal(uOut.repos[0].legacyAgentLink, "absent");
+    assert.equal(readlinkSync(path.join(url2mcpRepo, ".agents", "skills")), "../skills");
+    assert.equal(readlinkSync(path.join(url2mcpRepo, ".claude", "skills")), "../skills");
+    assert.equal(existsSync(path.join(url2mcpRepo, ".agent")), false);
+    assert.equal(existsSync(path.join(url2mcpRepo, "skills", "alpha-skill", "SKILL.md")), true);
+
+    // 3. envoy-style repo: real .claude/skills dir with per-skill symlinks + unique real dir + identical duplicate
+    const envoyRepo = path.join(root, "envoy-repo");
+    mkdirSync(path.join(envoyRepo, ".agents", "skills", "cold-audit"), { recursive: true });
+    writeFileSync(path.join(envoyRepo, ".agents", "skills", "cold-audit", "SKILL.md"), "---\nname: cold-audit\n---\n# Cold\n");
+    mkdirSync(path.join(envoyRepo, ".agents", "skills", "dup-skill"), { recursive: true });
+    writeFileSync(path.join(envoyRepo, ".agents", "skills", "dup-skill", "SKILL.md"), "---\nname: dup-skill\n---\n# Same\n");
+    mkdirSync(path.join(envoyRepo, ".claude", "skills", "dup-skill"), { recursive: true });
+    writeFileSync(path.join(envoyRepo, ".claude", "skills", "dup-skill", "SKILL.md"), "---\nname: dup-skill\n---\n# Same\n");
+    mkdirSync(path.join(envoyRepo, ".claude", "skills", "claude-unique"), { recursive: true });
+    writeFileSync(path.join(envoyRepo, ".claude", "skills", "claude-unique", "SKILL.md"), "---\nname: claude-unique\n---\n# Migrated\n");
+    symlinkSync("../../.agents/skills/cold-audit", path.join(envoyRepo, ".claude", "skills", "cold-audit"));
+
+    const eRes = runCli(["sync-repos", envoyRepo, "--json", "--kit-dir", kitDir, "--home-dir", homeDir]);
+    assert.equal(eRes.status, 0, eRes.stdout + eRes.stderr);
+    const eOut = JSON.parse(eRes.stdout);
+    assert.equal(eOut.repos[0].claudeLink, "unified->../.agents/skills");
+    assert.equal(eOut.repos[0].migratedFromClaude, 1);
+    assert.equal(readlinkSync(path.join(envoyRepo, ".claude", "skills")), "../.agents/skills");
+    assert.equal(existsSync(path.join(envoyRepo, ".agents", "skills", "claude-unique", "SKILL.md")), true);
+
+    // 4. Conflicting real directory inside .claude/skills must fail loudly instead of overwriting
+    const conflictRepo = path.join(root, "conflict-repo");
+    mkdirSync(path.join(conflictRepo, ".agents", "skills", "diff-skill"), { recursive: true });
+    writeFileSync(path.join(conflictRepo, ".agents", "skills", "diff-skill", "SKILL.md"), "version A\n");
+    mkdirSync(path.join(conflictRepo, ".claude", "skills", "diff-skill"), { recursive: true });
+    writeFileSync(path.join(conflictRepo, ".claude", "skills", "diff-skill", "SKILL.md"), "version B\n");
+    const cRes = runCli(["sync-repos", conflictRepo, "--json", "--kit-dir", kitDir, "--home-dir", homeDir]);
+    assert.equal(cRes.status, 1);
+    assert.match(JSON.parse(cRes.stdout).error, /conflict/);
+
+    // 5. Pruning managed skill when removed from kit never touches unmanaged repo skills
+    rmSync(alphaDir, { recursive: true, force: true });
+    const pruneRes = runCli(["sync-repos", stdRepo, "--json", "--kit-dir", kitDir, "--home-dir", homeDir]);
+    assert.equal(pruneRes.status, 0, pruneRes.stdout + pruneRes.stderr);
+    assert.equal(JSON.parse(pruneRes.stdout).repos[0].pruned, 1);
+    assert.equal(existsSync(path.join(stdRepo, ".agents", "skills", "alpha-skill")), false);
+    assert.equal(existsSync(path.join(stdRepo, ".agents", "skills", "repo-only", "SKILL.md")), true);
+
+    // 6. S0 guard: .agents/skills -> ../.claude/skills must preserve canonical .claude/skills (zero data loss)
+    const revRepo = path.join(root, "reverse-canonical-repo");
+    mkdirSync(path.join(revRepo, ".claude", "skills", "precious"), { recursive: true });
+    writeFileSync(path.join(revRepo, ".claude", "skills", "precious", "SKILL.md"), "---\nname: precious\n---\n# Keep\n");
+    mkdirSync(path.join(revRepo, ".agents"), { recursive: true });
+    symlinkSync("../.claude/skills", path.join(revRepo, ".agents", "skills"));
+    const revRes = runCli(["sync-repos", revRepo, "--json", "--kit-dir", kitDir, "--home-dir", homeDir]);
+    assert.equal(revRes.status, 0, revRes.stdout + revRes.stderr);
+    assert.equal(JSON.parse(revRes.stdout).repos[0].claudeLink, "canonical");
+    assert.equal(existsSync(path.join(revRepo, ".claude", "skills", "precious", "SKILL.md")), true);
+
+    // 7. S0 guard: .claude symlink pointing outside repo boundary is refused without deleting external files
+    const extDir = path.join(root, "external-shared-claude");
+    mkdirSync(path.join(extDir, "skills", "external-skill"), { recursive: true });
+    writeFileSync(path.join(extDir, "skills", "external-skill", "SKILL.md"), "# Outside\n");
+    const extLinkRepo = path.join(root, "ext-link-repo");
+    mkdirSync(extLinkRepo, { recursive: true });
+    symlinkSync(extDir, path.join(extLinkRepo, ".claude"));
+    const extRes = runCli(["sync-repos", extLinkRepo, "--json", "--kit-dir", kitDir, "--home-dir", homeDir]);
+    assert.equal(extRes.status, 1);
+    assert.match(JSON.parse(extRes.stdout).error, /outside repository boundary/);
+    assert.equal(existsSync(path.join(extDir, "skills", "external-skill", "SKILL.md")), true);
+
+    // 8. S1 guard: invalid --kit-dir refuses cleanly instead of pruning all managed skills
+    const badKitRes = runCli(["sync-repos", stdRepo, "--json", "--kit-dir", path.join(root, "nope"), "--home-dir", homeDir]);
+    assert.equal(badKitRes.status, 1);
+    assert.match(JSON.parse(badKitRes.stdout).error, /valid agent-kit checkout/);
+    assert.equal(existsSync(path.join(stdRepo, ".agents", "skills", "opencutaway", "SKILL.md")), true);
+
+    // 9. S1 guard: alias symlink inside .claude/skills pointing to a different skill name is refused
+    const aliasRepo = path.join(root, "alias-repo");
+    mkdirSync(path.join(aliasRepo, ".agents", "skills", "cold-audit"), { recursive: true });
+    writeFileSync(path.join(aliasRepo, ".agents", "skills", "cold-audit", "SKILL.md"), "# Cold\n");
+    mkdirSync(path.join(aliasRepo, ".claude", "skills"), { recursive: true });
+    symlinkSync("../../.agents/skills/cold-audit", path.join(aliasRepo, ".claude", "skills", "review"));
+    const aliasRes = runCli(["sync-repos", aliasRepo, "--json", "--kit-dir", kitDir, "--home-dir", homeDir]);
+    assert.equal(aliasRes.status, 1);
+    assert.match(JSON.parse(aliasRes.stdout).error, /does not point to/);
+
+    // 10. S1 guard: nested differing symlink in duplicate skill dir is detected as conflict
+    const symDupRepo = path.join(root, "sym-dup-repo");
+    mkdirSync(path.join(symDupRepo, ".agents", "skills", "dup"), { recursive: true });
+    writeFileSync(path.join(symDupRepo, ".agents", "skills", "dup", "SKILL.md"), "# Same\n");
+    symlinkSync("target-a", path.join(symDupRepo, ".agents", "skills", "dup", "ref"));
+    mkdirSync(path.join(symDupRepo, ".claude", "skills", "dup"), { recursive: true });
+    writeFileSync(path.join(symDupRepo, ".claude", "skills", "dup", "SKILL.md"), "# Same\n");
+    symlinkSync("target-b", path.join(symDupRepo, ".claude", "skills", "dup", "ref"));
+    const symDupRes = runCli(["sync-repos", symDupRepo, "--json", "--kit-dir", kitDir, "--home-dir", homeDir]);
+    assert.equal(symDupRes.status, 1);
+    assert.match(JSON.parse(symDupRes.stdout).error, /conflict/);
+
+    // 11. S1 guard: cross-directory .claude vs .agent migration conflict (case-insensitive) caught BEFORE creating .agents/skills
+    const crossRepo = path.join(root, "cross-conflict-repo");
+    mkdirSync(path.join(crossRepo, ".claude", "skills", "Foo"), { recursive: true });
+    writeFileSync(path.join(crossRepo, ".claude", "skills", "Foo", "SKILL.md"), "# Claude Foo\n");
+    mkdirSync(path.join(crossRepo, ".agent", "skills", "foo"), { recursive: true });
+    writeFileSync(path.join(crossRepo, ".agent", "skills", "foo", "SKILL.md"), "# Legacy Foo\n");
+    const crossDry = runCli(["sync-repos", crossRepo, "--dry-run", "--json", "--kit-dir", kitDir, "--home-dir", homeDir]);
+    assert.equal(crossDry.status, 1);
+    assert.match(JSON.parse(crossDry.stdout).error, /conflict/);
+    const crossReal = runCli(["sync-repos", crossRepo, "--json", "--kit-dir", kitDir, "--home-dir", homeDir]);
+    assert.equal(crossReal.status, 1);
+    assert.equal(lstatSync(path.join(crossRepo, ".claude", "skills")).isDirectory(), true);
+    assert.equal(existsSync(path.join(crossRepo, ".agents")), false);
+
+    // 11b. S0 guard: symlinked .agent-kit-managed.json is refused without overwriting target
+    const symManRepo = path.join(root, "sym-man-repo");
+    mkdirSync(path.join(symManRepo, ".agents", "skills"), { recursive: true });
+    const victimFile = path.join(root, "victim.json");
+    writeFileSync(victimFile, '{"keep":true}\n');
+    symlinkSync(victimFile, path.join(symManRepo, ".agents", "skills", ".agent-kit-managed.json"));
+    const symManRes = runCli(["sync-repos", symManRepo, "--json", "--kit-dir", kitDir, "--home-dir", homeDir]);
+    assert.equal(symManRes.status, 1);
+    assert.match(JSON.parse(symManRes.stdout).error, /symlinked/);
+    assert.equal(readFileSync(victimFile, "utf8"), '{"keep":true}\n');
+
+    // 12. S1 guard: stale registry entry is skipped cleanly on bare sync-repos
+    mkdirSync(path.join(homeDir, ".agents"), { recursive: true });
+    writeFileSync(
+      path.join(homeDir, ".agents", ".agent-kit-repos.json"),
+      JSON.stringify({ version: 1, repos: [path.join(root, "deleted-repo"), stdRepo] }, null, 2)
+    );
+    const bareRes = runCli(["sync-repos", "--json", "--kit-dir", kitDir, "--home-dir", homeDir]);
+    assert.equal(bareRes.status, 0, bareRes.stdout + bareRes.stderr);
+    assert.equal(JSON.parse(bareRes.stdout).repos.length, 1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("taste-skill hydrate-assets.mjs validates full sentinels, symlinks local assets, cleans temp clone dirs, and .gitignore ignores asset symlinks", () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "taste-hydrate-test-"));
+  try {
+    const fakeHome = path.join(root, "home");
+    const skillCopy = path.join(root, "taste-skill");
+    mkdirSync(path.join(skillCopy, "scripts"), { recursive: true });
+    cpSync(
+      path.resolve(__dirname, "../custom-skills/taste-skill/scripts/hydrate-assets.mjs"),
+      path.join(skillCopy, "scripts", "hydrate-assets.mjs")
+    );
+    cpSync(
+      path.resolve(__dirname, "../custom-skills/taste-skill/.gitignore"),
+      path.join(skillCopy, ".gitignore")
+    );
+    const hydrateScript = path.join(skillCopy, "scripts", "hydrate-assets.mjs");
+
+    // --check returns 1 when assets missing
+    const chkMissing = spawnSync(process.execPath, [hydrateScript, "--check", "--json"], {
+      encoding: "utf8",
+      env: { ...process.env, HOME: fakeHome },
+    });
+    assert.equal(chkMissing.status, 1);
+    assert.equal(JSON.parse(chkMissing.stdout).status, "missing");
+
+    // Incomplete local assets (only effects/fx.js) must NOT satisfy hydration; failed clone cleans tmpDir
+    const dtfRoot = path.join(fakeHome, ".agents", "skills", "design-taste-frontend", "assets");
+    mkdirSync(path.join(dtfRoot, "effects"), { recursive: true });
+    writeFileSync(path.join(dtfRoot, "effects", "fx.js"), "export const color = {};\n");
+    const incRun = spawnSync(process.execPath, [hydrateScript, "--json"], {
+      encoding: "utf8",
+      env: { ...process.env, HOME: fakeHome, TASTE_SKILL_REPO_URL: path.join(root, "missing-repo.git") },
+    });
+    assert.equal(incRun.status, 1);
+    const cacheDir = path.join(fakeHome, ".cache", "agent-kit");
+    const leftover = existsSync(cacheDir)
+      ? execFileSync("ls", ["-A", cacheDir], { encoding: "utf8" }).trim().split("\n").filter(Boolean)
+      : [];
+    assert.deepEqual(leftover, []);
+
+    // Populate all 5 required core asset sentinels
+    writeFileSync(path.join(dtfRoot, "effects", "pick.js"), "export const pick = () => {};\n");
+    mkdirSync(path.join(dtfRoot, "layout"), { recursive: true });
+    writeFileSync(path.join(dtfRoot, "layout", "check.mjs"), "// check\n");
+    writeFileSync(path.join(dtfRoot, "system.css"), "/* css */\n");
+    writeFileSync(path.join(dtfRoot, "starter.html"), "<!doctype html>\n");
+
+    // Hydrate reuses complete local external assets via symlink in <10ms
+    const hyd = spawnSync(process.execPath, [hydrateScript, "--json"], {
+      encoding: "utf8",
+      env: { ...process.env, HOME: fakeHome },
+    });
+    assert.equal(hyd.status, 0, hyd.stdout + hyd.stderr);
+    assert.equal(JSON.parse(hyd.stdout).status, "hydrated");
+    assert.equal(lstatSync(path.join(skillCopy, "assets")).isSymbolicLink(), true);
+
+    // Verify git check-ignore ignores the symlinked assets entry!
+    execFileSync("git", ["init", "-q", skillCopy]);
+    const ign = spawnSync("git", ["-C", skillCopy, "check-ignore", "-q", "assets"]);
+    assert.equal(ign.status, 0, ".gitignore must ignore symlinked assets");
+
+    // Second --check returns 0
+    const chkOk = spawnSync(process.execPath, [hydrateScript, "--check", "--json"], {
+      encoding: "utf8",
+      env: { ...process.env, HOME: fakeHome },
+    });
+    assert.equal(chkOk.status, 0);
+    assert.equal(JSON.parse(chkOk.stdout).status, "already_hydrated");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
