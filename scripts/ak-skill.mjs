@@ -12,6 +12,7 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -795,7 +796,7 @@ function getManagedLinkTargets(name, kitDir, homeDir) {
   try {
     homeReal = realpathSync(homeDir);
   } catch {}
-  return new Set([
+  const set = new Set([
     path.join(homeDir, ".agents", "skills", name),
     path.join(homeReal, ".agents", "skills", name),
     path.join(kitDir, "skills", name),
@@ -805,12 +806,48 @@ function getManagedLinkTargets(name, kitDir, homeDir) {
     path.join(kitDir, "harness", "claude-code", "skills", name),
     path.join(kitReal, "harness", "claude-code", "skills", name),
   ]);
+  const agentsSkillsRoot = path.join(homeDir, ".agents", "skills");
+  if (existsSync(agentsSkillsRoot)) {
+    try {
+      set.add(path.join(realpathSync(agentsSkillsRoot), name));
+    } catch {}
+  }
+  return set;
+}
+
+function assertAgentsRootOutsideKit(kitDir, homeDir, asJson) {
+  let probe = path.join(homeDir, ".agents", "skills");
+  while (probe && !existsSync(probe)) {
+    const parent = path.dirname(probe);
+    if (parent === probe) return;
+    probe = parent;
+  }
+  let kitReal = kitDir;
+  let probeReal = probe;
+  try {
+    kitReal = realpathSync(kitDir);
+    probeReal = realpathSync(probe);
+  } catch {
+    return;
+  }
+  if (probeReal === kitReal || probeReal.startsWith(`${kitReal}${path.sep}`)) {
+    emitError(
+      `~/.agents/skills resolves inside agent-kit plugin root (${probeReal})`,
+      "remove the symlinked ~/.agents or ~/.agents/skills directory so skills materialize outside .codex-plugin",
+      1,
+      asJson
+    );
+  }
 }
 
 function assertHarnessDestinationsSafe(name, kitDir, homeDir, asJson) {
   if (RESERVED_SKILL_NAMES.has(name.toLowerCase())) return;
+  assertAgentsRootOutsideKit(kitDir, homeDir, asJson);
   const managedTargets = getManagedLinkTargets(name, kitDir, homeDir);
-  const existingCustomDigest = computeTreeDigest(path.join(kitDir, "custom-skills", name));
+  const existingCustomStrictDigest = computeTreeDigest(path.join(kitDir, "custom-skills", name), {
+    includeSymlinks: true,
+    includeGit: true,
+  });
   const agentsExtDir = path.join(homeDir, ".agents", "skills", name);
 
   for (const harnessDir of getHarnessDirs(homeDir)) {
@@ -836,7 +873,14 @@ function assertHarnessDestinationsSafe(name, kitDir, homeDir, asJson) {
       continue;
     }
 
-    if (dstLstat.isDirectory() && existingCustomDigest && computeTreeDigest(dst) === existingCustomDigest) {
+    if (
+      dstLstat.isDirectory() &&
+      existingCustomStrictDigest &&
+      computeTreeDigest(dst, { includeSymlinks: true, includeGit: true }) === existingCustomStrictDigest
+    ) {
+      if (dst === agentsExtDir) {
+        writeExternalCommitStamp(dst, `adopted:${existingCustomStrictDigest.slice(0, 16)}`);
+      }
       continue;
     }
 
@@ -849,16 +893,125 @@ function assertHarnessDestinationsSafe(name, kitDir, homeDir, asJson) {
   }
 }
 
+function maybeHydrateTasteAssetsInDir(skillDir, homeDir) {
+  let homeReal = homeDir;
+  try {
+    homeReal = realpathSync(homeDir);
+  } catch {}
+  const dtfAssets = path.join(homeDir, ".agents", "skills", "design-taste-frontend", "assets");
+  const sentinels = [
+    path.join("effects", "fx.js"),
+    path.join("effects", "pick.js"),
+    path.join("layout", "check.mjs"),
+    "system.css",
+    "starter.html",
+  ];
+  if (!sentinels.every((rel) => existsSync(path.join(dtfAssets, rel)))) return;
+  const targetAssets = path.join(skillDir, "assets");
+  if (existsSync(targetAssets)) return;
+  try {
+    const lst = lstatSync(targetAssets);
+    if (!lst.isSymbolicLink()) return;
+    const prevTarget = readlinkSync(targetAssets).replace(/\/+$/, "");
+    const allowedDangling =
+      prevTarget === dtfAssets ||
+      prevTarget === path.join(homeReal, ".agents", "skills", "design-taste-frontend", "assets") ||
+      prevTarget.startsWith(`${path.join(homeDir, ".cache", "agent-kit")}${path.sep}`) ||
+      prevTarget.startsWith(`${path.join(homeReal, ".cache", "agent-kit")}${path.sep}`);
+    if (!allowedDangling) return;
+    unlinkSync(targetAssets);
+  } catch {}
+  symlinkSync(dtfAssets, targetAssets);
+}
+
 function linkSkillAcrossHarnesses(srcDir, name, kitDir, homeDir) {
   if (RESERVED_SKILL_NAMES.has(name.toLowerCase())) return;
   if (!existsSync(path.join(srcDir, "SKILL.md"))) return;
   const srcReal = realpathSync(srcDir);
+  let kitReal = kitDir;
+  try {
+    kitReal = realpathSync(kitDir);
+  } catch {}
   const managedTargets = getManagedLinkTargets(name, kitDir, homeDir);
   const existingCustomDigest = computeTreeDigest(path.join(kitDir, "custom-skills", name));
+
+  const agentsSkillsRoot = path.join(homeDir, ".agents", "skills");
+  const agentsDst = path.join(agentsSkillsRoot, name);
+  const isKitSource = srcReal === kitReal || srcReal.startsWith(`${kitReal}${path.sep}`);
+  let linkSourceReal = srcReal;
+
+  // Materialize kit-backed custom skills as real directories in ~/.agents/skills/<name>
+  // so OpenAI Codex never resolves realpath inside kitDir/.codex-plugin/plugin.json ("pstack:<name>").
+  if (isKitSource) {
+    mkdirSync(agentsSkillsRoot, { recursive: true });
+    const agentsRootReal = realpathSync(agentsSkillsRoot);
+    if (agentsRootReal === kitReal || agentsRootReal.startsWith(`${kitReal}${path.sep}`)) {
+      return;
+    }
+
+    let agentsLstat = null;
+    try {
+      agentsLstat = lstatSync(agentsDst);
+    } catch {}
+
+    let canMaterialize = !agentsLstat;
+    let preservedAssetsTarget = "";
+    if (agentsLstat) {
+      if (agentsLstat.isSymbolicLink()) {
+        const linkTarget = readlinkSync(agentsDst).replace(/\/+$/, "");
+        canMaterialize = managedTargets.has(linkTarget);
+      } else if (agentsLstat.isDirectory()) {
+        const srcStrictDigest = computeTreeDigest(srcDir, { includeSymlinks: true, includeGit: true });
+        canMaterialize =
+          existsSync(path.join(agentsDst, COMMIT_STAMP_FILE)) ||
+          Boolean(
+            srcStrictDigest &&
+              computeTreeDigest(agentsDst, { includeSymlinks: true, includeGit: true }) === srcStrictDigest
+          );
+        try {
+          const assetsPath = path.join(agentsDst, "assets");
+          if (lstatSync(assetsPath).isSymbolicLink()) {
+            preservedAssetsTarget = readlinkSync(assetsPath);
+          }
+        } catch {}
+      }
+    }
+
+    if (!canMaterialize) {
+      return;
+    }
+
+    const tmpDst = `${agentsDst}.tmp.${process.pid}.${Date.now()}`;
+    rmSync(tmpDst, { recursive: true, force: true });
+    try {
+      copyCustomSkillClean(srcDir, tmpDst, { sanitizeEmDash: false });
+      const digest = existingCustomDigest || computeTreeDigest(srcDir);
+      writeExternalCommitStamp(tmpDst, `custom:${digest.slice(0, 16)}`);
+      if (preservedAssetsTarget && !existsSync(path.join(tmpDst, "assets"))) {
+        symlinkSync(preservedAssetsTarget, path.join(tmpDst, "assets"));
+      } else if (name === "taste-skill") {
+        maybeHydrateTasteAssetsInDir(tmpDst, homeDir);
+      }
+      rmSync(agentsDst, { recursive: true, force: true });
+      renameSync(tmpDst, agentsDst);
+    } finally {
+      rmSync(tmpDst, { recursive: true, force: true });
+    }
+    linkSourceReal = realpathSync(agentsDst);
+  }
+
+  const refreshedManagedTargets = getManagedLinkTargets(name, kitDir, homeDir);
+  const existingCustomStrict = computeTreeDigest(path.join(kitDir, "custom-skills", name), {
+    includeSymlinks: true,
+    includeGit: true,
+  });
 
   for (const harnessDir of getHarnessDirs(homeDir)) {
     mkdirSync(harnessDir, { recursive: true });
     const dst = path.join(harnessDir, name);
+    if (dst === agentsDst && linkSourceReal !== srcReal) {
+      continue;
+    }
     let dstLstat = null;
     try {
       dstLstat = lstatSync(dst);
@@ -867,24 +1020,26 @@ function linkSkillAcrossHarnesses(srcDir, name, kitDir, homeDir) {
     if (dstLstat) {
       if (existsSync(dst)) {
         try {
-          if (realpathSync(dst) === srcReal) continue;
+          if (realpathSync(dst) === linkSourceReal) continue;
         } catch {}
       }
       if (dstLstat.isSymbolicLink()) {
         const linkTarget = readlinkSync(dst).replace(/\/+$/, "");
-        if (managedTargets.has(linkTarget)) {
+        if (refreshedManagedTargets.has(linkTarget)) {
           unlinkSync(dst);
-          symlinkSync(srcReal, dst);
+          symlinkSync(linkSourceReal, dst);
         }
       } else if (
         existsSync(path.join(dst, COMMIT_STAMP_FILE)) ||
-        (dstLstat.isDirectory() && existingCustomDigest && computeTreeDigest(dst) === existingCustomDigest)
+        (dstLstat.isDirectory() &&
+          existingCustomStrict &&
+          computeTreeDigest(dst, { includeSymlinks: true, includeGit: true }) === existingCustomStrict)
       ) {
         rmSync(dst, { recursive: true, force: true });
-        symlinkSync(srcReal, dst);
+        symlinkSync(linkSourceReal, dst);
       }
     } else {
-      symlinkSync(srcReal, dst);
+      symlinkSync(linkSourceReal, dst);
     }
   }
 }
@@ -3540,6 +3695,7 @@ function handleSkillDoc(positionals, flags, kitDir, homeDir, asJson) {
   const targetPath = path.join(kitDir, "custom-skills", "manage-skills", "SKILL.md");
 
   if (flags.write) {
+    assertHarnessDestinationsSafe("manage-skills", kitDir, homeDir, asJson);
     mkdirSync(path.dirname(targetPath), { recursive: true });
     writeFileSync(targetPath, expected, "utf8");
     mirrorCustomSkill(kitDir, "manage-skills");

@@ -140,6 +140,9 @@ link_dir_entries() {
     base="$(basename "$item")"
     target="$dst_dir/$base"
     if [ -f "$item/SKILL.md" ]; then
+      if [ -f "$KIT_DIR/custom-skills/$base/SKILL.md" ]; then
+        continue
+      fi
       safe_link_skill "$item" "$target"
       continue
     fi
@@ -154,9 +157,133 @@ link_dir_entries() {
   done
 }
 
+assert_agents_root_outside_kit() {
+  kit_real=$(CDPATH='' cd "$KIT_DIR" 2>/dev/null && pwd -P || printf '%s' "$KIT_DIR")
+  for probe in "$HOME/.agents/skills" "$HOME/.agents"; do
+    if [ -e "$probe" ] || [ -L "$probe" ]; then
+      probe_real=$(CDPATH='' cd "$probe" 2>/dev/null && pwd -P || true)
+      case "$probe_real" in
+        "$kit_real"|"$kit_real/"*)
+          echo "  [error] $probe resolves inside $kit_real (refusing to operate inside plugin root)" >&2
+          return 1
+          ;;
+      esac
+    fi
+  done
+  return 0
+}
+
+materialize_custom_skills() {
+  [ -d "$KIT_DIR/custom-skills" ] || return 0
+  assert_agents_root_outside_kit || return 1
+  mkdir -p "$HOME/.agents/skills"
+  assert_agents_root_outside_kit || return 1
+  kit_real=$(CDPATH='' cd "$KIT_DIR" 2>/dev/null && pwd -P || printf '%s' "$KIT_DIR")
+  home_real=$(CDPATH='' cd "$HOME" 2>/dev/null && pwd -P || printf '%s' "$HOME")
+  kit_sha=$(git -C "$KIT_DIR" rev-parse HEAD 2>/dev/null || true)
+
+  for item in "$KIT_DIR/custom-skills"/*; do
+    [ -f "$item/SKILL.md" ] || continue
+    base="$(basename "$item")"
+    dst="$HOME/.agents/skills/$base"
+
+    if [ -L "$dst" ]; then
+      ltarget=$(readlink "$dst" 2>/dev/null || true)
+      case "${ltarget%/}" in
+        "$HOME/.agents/skills/$base"|"$home_real/.agents/skills/$base"|"$KIT_DIR/skills/$base"|"$kit_real/skills/$base"|"$KIT_DIR/custom-skills/$base"|"$kit_real/custom-skills/$base"|"$KIT_DIR/harness/claude-code/skills/$base"|"$kit_real/harness/claude-code/skills/$base")
+          ;;
+        *)
+          echo "  [skip] $dst points to custom target $ltarget (not overwriting)"
+          continue
+          ;;
+      esac
+    elif [ -e "$dst" ] && [ ! -d "$dst" ]; then
+      echo "  [skip] $dst already exists as a regular file (not overwriting)"
+      continue
+    fi
+
+    tmp_dst="${dst}.tmp.$$"
+    rm -rf "$tmp_dst"
+    mkdir -p "$tmp_dst"
+    copy_ok=1
+    for sub in "$item"/* "$item"/.[!.]* "$item"/..?*; do
+      [ -e "$sub" ] || [ -L "$sub" ] || continue
+      sbase="$(basename "$sub")"
+      case "$sbase" in
+        .git|.DS_Store|node_modules|__pycache__|*.pyc|*.pyo|.agent-kit-commit) continue ;;
+      esac
+      [ -L "$sub" ] && continue
+      cp -R "$sub" "$tmp_dst/$sbase" 2>/dev/null || copy_ok=0
+    done
+    if [ "$copy_ok" -ne 1 ] || [ ! -f "$tmp_dst/SKILL.md" ]; then
+      rm -rf "$tmp_dst"
+      echo "  [error] Failed to materialize custom skill into $dst" >&2
+      [ "$BEST_EFFORT" -eq 1 ] && continue || return 1
+    fi
+    find "$tmp_dst" \( -name "__pycache__" -o -name "*.pyc" -o -name "*.pyo" -o -name ".DS_Store" \) -exec rm -rf {} + 2>/dev/null || true
+
+    saved_assets_link=""
+    if [ -d "$dst" ] && [ ! -L "$dst" ]; then
+      if [ -f "$dst/.agent-kit-commit" ]; then
+        if [ -L "$dst/assets" ]; then
+          saved_assets_link=$(readlink "$dst/assets" 2>/dev/null || true)
+          if diff -rq -x ".DS_Store" -x ".agent-kit-commit" -x "assets" "$tmp_dst" "$dst" >/dev/null 2>&1; then
+            rm -rf "$tmp_dst"
+            continue
+          fi
+        else
+          if diff -rq -x ".DS_Store" -x ".agent-kit-commit" "$tmp_dst" "$dst" >/dev/null 2>&1; then
+            rm -rf "$tmp_dst"
+            continue
+          fi
+        fi
+      elif diff -rq -x ".DS_Store" "$tmp_dst" "$dst" >/dev/null 2>&1; then
+        :
+      else
+        rm -rf "$tmp_dst"
+        echo "  [keep] $dst exists as an independent skill install (preserving)"
+        continue
+      fi
+    fi
+
+    if [ -n "$saved_assets_link" ] && [ ! -e "$tmp_dst/assets" ] && [ ! -L "$tmp_dst/assets" ]; then
+      ln -s "$saved_assets_link" "$tmp_dst/assets"
+    fi
+
+    if [ -n "$kit_sha" ]; then
+      printf 'custom:%s\n' "$kit_sha" > "$tmp_dst/.agent-kit-commit"
+    else
+      printf 'custom:local\n' > "$tmp_dst/.agent-kit-commit"
+    fi
+    rm -rf "$dst"
+    mv "$tmp_dst" "$dst"
+  done
+  echo "  [ok] Materialized custom skills into $HOME/.agents/skills"
+}
+
 link_custom_skills() {
   if [ -d "$KIT_DIR/custom-skills" ]; then
-    link_dir_entries "$KIT_DIR/custom-skills" "$1"
+    mkdir -p "$1"
+    kit_real=$(CDPATH='' cd "$KIT_DIR" 2>/dev/null && pwd -P || printf '%s' "$KIT_DIR")
+    for item in "$KIT_DIR/custom-skills"/*; do
+      [ -f "$item/SKILL.md" ] || continue
+      base="$(basename "$item")"
+      cand="$HOME/.agents/skills/$base"
+      if [ -d "$cand" ] && [ ! -L "$cand" ] && [ -f "$cand/.agent-kit-commit" ] && [ -f "$cand/SKILL.md" ]; then
+        cand_real=$(CDPATH='' cd "$cand" 2>/dev/null && pwd -P || printf '%s' "$cand")
+        case "$cand_real" in
+          "$kit_real"|"$kit_real/"*) continue ;;
+        esac
+        safe_link_skill "$cand" "$1/$base"
+      elif [ -L "$1/$base" ]; then
+        ltarget=$(readlink "$1/$base" 2>/dev/null || true)
+        case "${ltarget%/}" in
+          "$KIT_DIR/skills/$base"|"$kit_real/skills/$base"|"$KIT_DIR/custom-skills/$base"|"$kit_real/custom-skills/$base"|"$KIT_DIR/harness/claude-code/skills/$base"|"$kit_real/harness/claude-code/skills/$base")
+            rm -f "$1/$base"
+            ;;
+        esac
+      fi
+    done
     echo "  [ok] Linked custom skills into $1"
   fi
 }
@@ -725,10 +852,17 @@ PY
 }
 
 prune_stale_managed_skills() {
+  assert_agents_root_outside_kit || return 1
   kit_real=$(CDPATH='' cd "$KIT_DIR" 2>/dev/null && pwd -P || printf '%s' "$KIT_DIR")
   home_real=$(CDPATH='' cd "$HOME" 2>/dev/null && pwd -P || printf '%s' "$HOME")
 
   active_ext=" "
+  if [ -d "$KIT_DIR/custom-skills" ]; then
+    for citem in "$KIT_DIR/custom-skills"/*; do
+      [ -f "$citem/SKILL.md" ] || continue
+      active_ext="$active_ext$(basename "$citem") "
+    done
+  fi
   if [ -f "$KIT_DIR/external-skills.json" ]; then
     ext_tsv="$(mktemp)"
     if emit_external_skills_tsv > "$ext_tsv" 2>/dev/null; then
@@ -903,7 +1037,7 @@ install_external_skills() {
 }
 
 prune_stale_managed_skills
-link_custom_skills "$HOME/.agents/skills"
+materialize_custom_skills
 if [ "$DO_ANTIGRAVITY" -eq 1 ]; then install_antigravity; fi
 if [ "$DO_CLAUDE" -eq 1 ]; then install_claude; fi
 install_custom_bins
@@ -914,13 +1048,31 @@ if [ -f "$HOME/.agents/skills/design-taste-frontend/assets/effects/fx.js" ] && \
    [ -f "$HOME/.agents/skills/design-taste-frontend/assets/effects/pick.js" ] && \
    [ -f "$HOME/.agents/skills/design-taste-frontend/assets/layout/check.mjs" ] && \
    [ -f "$HOME/.agents/skills/design-taste-frontend/assets/system.css" ] && \
-   [ -f "$HOME/.agents/skills/design-taste-frontend/assets/starter.html" ] && \
-   [ -d "$KIT_DIR/custom-skills/taste-skill" ]; then
-  if [ ! -e "$KIT_DIR/custom-skills/taste-skill/assets" ]; then
-    [ -L "$KIT_DIR/custom-skills/taste-skill/assets" ] && rm -f "$KIT_DIR/custom-skills/taste-skill/assets"
-    ln -s "$HOME/.agents/skills/design-taste-frontend/assets" "$KIT_DIR/custom-skills/taste-skill/assets"
-    echo "  [ok] Hydrated taste-skill/assets -> $HOME/.agents/skills/design-taste-frontend/assets"
-  fi
+   [ -f "$HOME/.agents/skills/design-taste-frontend/assets/starter.html" ]; then
+  home_real=$(CDPATH='' cd "$HOME" 2>/dev/null && pwd -P || printf '%s' "$HOME")
+  for taste_dir in "$KIT_DIR/custom-skills/taste-skill" "$HOME/.agents/skills/taste-skill"; do
+    [ -d "$taste_dir" ] || continue
+    if [ "$taste_dir" = "$HOME/.agents/skills/taste-skill" ]; then
+      if [ -L "$taste_dir" ] || [ ! -f "$taste_dir/.agent-kit-commit" ]; then
+        continue
+      fi
+    fi
+    if [ ! -e "$taste_dir/assets" ]; then
+      if [ -L "$taste_dir/assets" ]; then
+        atarget=$(readlink "$taste_dir/assets" 2>/dev/null || true)
+        case "${atarget%/}" in
+          "$HOME/.agents/skills/design-taste-frontend/assets"|"$home_real/.agents/skills/design-taste-frontend/assets"|"$HOME/.cache/agent-kit/"*|"$home_real/.cache/agent-kit/"*)
+            rm -f "$taste_dir/assets"
+            ;;
+          *)
+            continue
+            ;;
+        esac
+      fi
+      ln -s "$HOME/.agents/skills/design-taste-frontend/assets" "$taste_dir/assets"
+      echo "  [ok] Hydrated $taste_dir/assets -> $HOME/.agents/skills/design-taste-frontend/assets"
+    fi
+  done
 fi
 apply_hygiene
 

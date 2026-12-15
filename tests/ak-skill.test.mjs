@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -857,6 +858,103 @@ test("taste-skill hydrate-assets.mjs validates full sentinels, symlinks local as
     });
     assert.equal(chkOk.status, 0);
     assert.equal(JSON.parse(chkOk.stdout).status, "already_hydrated");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Codex bare $skill invariant: custom skills materialize in ~/.agents/skills outside .codex-plugin root and prune cleanly", () => {
+  const { root, kitDir, homeDir } = createSandboxKit();
+  try {
+    cpSync(INSTALL_SH, path.join(kitDir, "install.sh"));
+    cpSync(path.resolve(__dirname, "../rules"), path.join(kitDir, "rules"), { recursive: true });
+    cpSync(path.resolve(__dirname, "../templates"), path.join(kitDir, "templates"), { recursive: true });
+    execFileSync("git", ["init", "-q", kitDir]);
+    const upstream = path.join(root, "taste-upstream");
+    initGitSkillRepo(upstream, "taste-skill", "# Taste Skill v2.5.1\n");
+
+    const addRes = runCli([
+      "add",
+      upstream,
+      "--no-push",
+      "--json",
+      "--kit-dir",
+      kitDir,
+      "--home-dir",
+      homeDir,
+    ]);
+    assert.equal(addRes.status, 0, addRes.stdout + addRes.stderr);
+
+    const kitReal = realpathSync(kitDir);
+    const agentsTaste = path.join(homeDir, ".agents", "skills", "taste-skill");
+    const codexTaste = path.join(homeDir, ".codex", "skills", "taste-skill");
+
+    // Must be a real materialized directory outside kitDir so Codex never namespaces it as pstack:taste-skill
+    assert.equal(lstatSync(agentsTaste).isSymbolicLink(), false);
+    assert.equal(lstatSync(codexTaste).isSymbolicLink(), true);
+    assert.equal(realpathSync(codexTaste), realpathSync(agentsTaste));
+    assert.equal(realpathSync(codexTaste).startsWith(`${kitReal}${path.sep}`), false);
+
+    // Legacy symlink into kitDir is upgraded to a real materialized dir by install.sh
+    rmSync(agentsTaste, { recursive: true, force: true });
+    rmSync(codexTaste, { recursive: true, force: true });
+    symlinkSync(path.join(kitDir, "custom-skills", "taste-skill"), agentsTaste);
+    symlinkSync(path.join(kitDir, "custom-skills", "taste-skill"), codexTaste);
+
+    // Seed an independent unstamped user skill that must NOT be pruned or overwritten
+    const userSkill = path.join(homeDir, ".agents", "skills", "my-private-skill");
+    mkdirSync(userSkill, { recursive: true });
+    writeFileSync(path.join(userSkill, "SKILL.md"), "---\nname: my-private-skill\ndescription: local\n---\n# Local\n");
+
+    const inst1 = spawnSync("sh", [path.join(kitDir, "install.sh"), "--cursor", "--no-pull", "--no-hygiene"], {
+      encoding: "utf8",
+      env: { ...process.env, HOME: homeDir, AGENT_KIT_DIR: kitDir },
+    });
+    assert.equal(inst1.status, 0, inst1.stdout + inst1.stderr);
+    assert.equal(lstatSync(agentsTaste).isSymbolicLink(), false);
+    assert.equal(realpathSync(path.join(homeDir, ".cursor", "skills", "taste-skill")), realpathSync(agentsTaste));
+    assert.equal(existsSync(path.join(userSkill, "SKILL.md")), true);
+
+    // Editing a script inside custom-skills without changing HEAD or SKILL.md refreshes under --no-pull
+    mkdirSync(path.join(kitDir, "custom-skills", "taste-skill", "scripts"), { recursive: true });
+    writeFileSync(path.join(kitDir, "custom-skills", "taste-skill", "scripts", "start.mjs"), "export const v = 2;\n");
+    const instScript = spawnSync("sh", [path.join(kitDir, "install.sh"), "--cursor", "--no-pull", "--no-hygiene"], {
+      encoding: "utf8",
+      env: { ...process.env, HOME: homeDir, AGENT_KIT_DIR: kitDir },
+    });
+    assert.equal(instScript.status, 0, instScript.stdout + instScript.stderr);
+    assert.equal(readFileSync(path.join(agentsTaste, "scripts", "start.mjs"), "utf8"), "export const v = 2;\n");
+
+    // Unstamped user directory with identical SKILL.md PLUS extra local file is NEVER deleted or adopted
+    const unstampedOpen = path.join(homeDir, ".agents", "skills", "opencutaway");
+    rmSync(unstampedOpen, { recursive: true, force: true });
+    mkdirSync(unstampedOpen, { recursive: true });
+    writeFileSync(
+      path.join(unstampedOpen, "SKILL.md"),
+      readFileSync(path.join(kitDir, "custom-skills", "opencutaway", "SKILL.md"), "utf8")
+    );
+    writeFileSync(path.join(unstampedOpen, "local-notes.txt"), "do not delete\n");
+    rmSync(path.join(homeDir, ".cursor", "skills", "opencutaway"), { recursive: true, force: true });
+    const instPreserve = spawnSync("sh", [path.join(kitDir, "install.sh"), "--cursor", "--no-pull", "--no-hygiene"], {
+      encoding: "utf8",
+      env: { ...process.env, HOME: homeDir, AGENT_KIT_DIR: kitDir },
+    });
+    assert.equal(instPreserve.status, 0, instPreserve.stdout + instPreserve.stderr);
+    assert.equal(readFileSync(path.join(unstampedOpen, "local-notes.txt"), "utf8"), "do not delete\n");
+    assert.equal(existsSync(path.join(homeDir, ".cursor", "skills", "opencutaway")), false);
+
+    // Removing custom-skills/taste-skill and running install.sh prunes the materialized copy + harness symlink
+    rmSync(path.join(kitDir, "custom-skills", "taste-skill"), { recursive: true, force: true });
+    rmSync(path.join(kitDir, "skills", "taste-skill"), { recursive: true, force: true });
+    const inst2 = spawnSync("sh", [path.join(kitDir, "install.sh"), "--cursor", "--no-pull", "--no-hygiene"], {
+      encoding: "utf8",
+      env: { ...process.env, HOME: homeDir, AGENT_KIT_DIR: kitDir },
+    });
+    assert.equal(inst2.status, 0, inst2.stdout + inst2.stderr);
+    assert.equal(existsSync(agentsTaste), false);
+    assert.equal(lstatSync(path.join(homeDir, ".cursor", "skills")).isDirectory(), true);
+    assert.equal(existsSync(path.join(homeDir, ".cursor", "skills", "taste-skill")), false);
+    assert.equal(existsSync(path.join(userSkill, "SKILL.md")), true);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
