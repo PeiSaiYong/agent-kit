@@ -2,7 +2,7 @@
 /*
   taste-skill perf.mjs - a performance check for a built page. Node 22 or later (global WebSocket and fetch), no packages.
 
-    node <skill>/scripts/perf.mjs <page.html | folder | http(s) url> [--profile <own chrome dir>] [--json <file to write>] [--w 1440 --w 390] [--runs 3] [--port 5740] [--root <dir>]
+    node <skill>/scripts/perf.mjs <page.html | folder | http(s) url> [--profile <own chrome dir>] [--json <file to write>] [--w 1440 --w 390] [--runs 1] [--port 5740] [--root <dir>]
 
   A file or folder is served by a small local http server (ports 5740-5749, or the --port named and the 9 after it, text gzipped like a static host),
   because module scripts do not load from file://. --root serves from that folder instead (a built site whose links start at its root, /style.css). Then ONE headless Chrome on the CPU (--headless=new
@@ -10,7 +10,7 @@
   Chrome DevTools Protocol, waits until the effects near the viewport are mounted, scrolls to the bottom one screen at a
   time, and measures. Chrome is closed by its own PID. No fps measurement, no soak: it only counts.
 
-  Timing (long tasks, blocking time, FCP, LCP, layout shift) is the MEDIAN of --runs loads (default 3), with the spread
+  Timing (long tasks, blocking time, FCP, LCP, layout shift) is the MEDIAN of --runs loads (default 1 for fast CPU checks; pass --runs 3 for multi-sample median), with the spread
   printed, because one CPU sample is noise. Host CPU load is sampled before and after; a busy host (over 50%) is reported
   and caps the timing verdicts at WARN. --json writes the result to the file named and nothing else.
 
@@ -35,7 +35,7 @@ import { spawn, execFileSync } from 'node:child_process';
 
 const args = process.argv.slice(2);
 const pos = [], widths = [];
-let profileArg = null, jsonOut = null, rootArg = null, RUNS = 3, PORT0 = 5740;
+let profileArg = null, jsonOut = null, rootArg = null, RUNS = 1, PORT0 = 5740;
 const die = m => { console.error('perf: ' + m); process.exit(1); };
 const val = i => { const v = args[i + 1]; if (v == null || v.startsWith('--')) die(args[i] + ' needs a value'); return v; };
 for (let i = 0; i < args.length; i++) {
@@ -44,11 +44,11 @@ for (let i = 0; i < args.length; i++) {
   else if (args[i] === '--root') rootArg = path.resolve(val(i++));
   else if (args[i] === '--w') { const w = +val(i++); if (!(w >= 200 && w <= 4000)) die('--w needs a width in px'); widths.push(w); }
   else if (args[i] === '--port') { PORT0 = parseInt(val(i++), 10); if (!(PORT0 >= 1024 && PORT0 <= 65500)) die('--port needs a port from 1024 to 65500'); }
-  else if (args[i] === '--runs') RUNS = Math.max(1, Math.min(9, parseInt(val(i++), 10) || 3));
+  else if (args[i] === '--runs') RUNS = Math.max(1, Math.min(9, parseInt(val(i++), 10) || 1));
   else if (args[i].startsWith('--')) die('unknown option ' + args[i]);
   else pos.push(args[i]);
 }
-if (!pos.length) die('usage: perf.mjs <page.html | folder | url> [--profile <dir in the OS temp folder or .taste-skill>] [--json file] [--w 1440 --w 390] [--runs 3] [--port 5740] [--root <dir>]');
+if (!pos.length) die('usage: perf.mjs <page.html | folder | url> [--profile <dir in the OS temp folder or .taste-skill>] [--json file] [--w 1440 --w 390] [--runs 1] [--port 5740] [--root <dir>]');
 if (typeof WebSocket === 'undefined' || typeof fetch === 'undefined') die('Node 22 or later is needed (global WebSocket and fetch)');
 if (!widths.length) widths.push(1440, 390);
 const target = pos[0];

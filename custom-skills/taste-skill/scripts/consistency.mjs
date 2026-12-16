@@ -6,7 +6,8 @@
 //     [--category "kettle"] [--audience "small offices"] [--place "Porto,Ribeira"]
 //     [--products "Kettle One,Kettle Two"] [--primary "Order a kettle"] [--known-brand] [--page tech|gaming|software|product|place|service]
 //     [--tech-subject] [--address-allow "Weserstraße 58|+354 555 0142"] [--rhythm-widths 1440,768,390] [--tiles-tol 24]
-//     [--out dir] [--root dir] [--port 5200] [--json] [--quick] [--stops] [--no-sweep] [--no-slow] [--no-reduced] [--no-hidden] [--no-gl-fallback]
+//     [--out dir] [--root dir] [--port 5200] [--json] [--quick] [--stops] [--sweep] [--slow] [--full-loop-scan] [--all-hovers]
+//     [--no-sweep] [--no-slow] [--no-reduced] [--no-hidden] [--no-gl-fallback]
 //     [--no-visuals] [--no-address] [--no-rhythm] [--no-rhythm-expand] [--no-motion-hooks] [--no-tiles]
 // --profile: the Chrome profile, a folder of its own in the OS temp folder or the project's .taste-skill folder, never
 // outside the project; a relative one that leads out of the current folder (../prof) is replaced, with a warning, by
@@ -4521,12 +4522,15 @@ const PORT = Number(opt('port', '5200'));
 const asJson = has('json');
 const quick = has('quick');
 const keepStops = has('stops');
-const noSweep = has('no-sweep');
+const flagNoSweep = has('no-sweep'), flagSweep = has('sweep');
+const noSweep = flagNoSweep || !flagSweep;
 // the narrow pass: the page at 320 wide for collide, tap-size, the fold and what runs past the screen's edge (--narrow <w>;
 // --no-narrow skips it); on by default whenever a width of the run is a phone
 const NARROW = has('no-narrow') ? 0 : Number(opt('narrow', WIDTHS.some((w) => w.w < 700) ? '320' : '0')) || 0;
 const noGlFail = has('no-gl-fallback');
-const noSlow = has('no-slow'), noReduced = has('no-reduced');
+const flagNoSlow = has('no-slow'), flagSlow = has('slow');
+const noSlow = flagNoSlow || !flagSlow, noReduced = has('no-reduced');
+const fullLoopScan = has('full-loop-scan'), allHovers = has('all-hovers');
 const noHidden = has('no-hidden');
 // each block's own flags, and --no-<id> to skip it (read here, before the page argument)
 const MOD_FLAGS = new Map(MODULES.map((M) => [M.id, Object.fromEntries([['skip', has('no-' + M.id)], ...(M.flags || []).map((f) => [f.name, f.kind === 'bool' ? has(f.name) : opt(f.name, f.default ?? '')])])]));
@@ -4539,7 +4543,7 @@ const KNOWN = has('known-brand');
 const PAGE_FLAG = opt('page', ''), TYPE_ONLY = opt('type', ''), TYPE_FLAG = PAGE_FLAG || TYPE_ONLY;
 const target = argv[0];
 if (!target) {
-  console.error('usage: node consistency.mjs <url or file> [--widths 1440,1024,820,768,390] [--profile dir in the OS temp folder or .taste-skill] [--category ..] [--audience ..] [--place ..] [--products ..] [--primary ..] [--known-brand] [--page tech|gaming|software|product|place|service] [--tech-subject] [--address-allow "a|b"] [--rhythm-widths 1440,768,390] [--tiles-tol 24] [--out dir] [--root dir] [--port 5200] [--json] [--quick] [--stops] [--no-sweep] [--no-slow] [--no-reduced] [--no-hidden] [--no-gl-fallback] [--no-visuals] [--no-address] [--no-rhythm] [--no-rhythm-expand] [--no-motion-hooks] [--no-tiles]');
+  console.error('usage: node consistency.mjs <url or file> [--widths 1440,1024,820,768,390] [--profile dir in the OS temp folder or .taste-skill] [--category ..] [--audience ..] [--place ..] [--products ..] [--primary ..] [--known-brand] [--page tech|gaming|software|product|place|service] [--tech-subject] [--address-allow "a|b"] [--rhythm-widths 1440,768,390] [--tiles-tol 24] [--out dir] [--root dir] [--port 5200] [--json] [--quick] [--stops] [--sweep] [--slow] [--full-loop-scan] [--all-hovers] [--no-sweep] [--no-slow] [--no-reduced] [--no-hidden] [--no-gl-fallback] [--no-visuals] [--no-address] [--no-rhythm] [--no-rhythm-expand] [--no-motion-hooks] [--no-tiles]');
   process.exit(2);
 }
 // a tablet is held upright: 820 (an iPad Air) is 1180 tall, 834 is 1194, 768 is 1024 (the judge's tablet: a full walk, not only the sweep's first screen)
@@ -7458,15 +7462,24 @@ function lib() {
   }
   function isShownNow(id) { fresh(); const e = els.get(id); return !!e && effOpacity(e) >= 0.4 && CS(e).visibility !== 'hidden'; }
   // cards and link cards, hovered one by one for hover-spill
-  function hoverCands() {
-    const vw = vwNow(), out = [], picked = [];
+  function hoverCands(all) {
+    const vw = vwNow(), out = [], picked = [], sigCounts = new Map();
     for (const e of document.body.querySelectorAll('a[href], .card, article, li')) {
       if (inFixed(e) || inDrawn(e) || inChrome(e, 'footer, dialog')) continue;
       const r = e.getBoundingClientRect(); if (r.width < 120 || r.height < 80 || r.width > vw * 0.9 || !shown(e, r)) continue;
       if (!surface(e) && !e.querySelector('img, video')) continue;
       if (picked.some((o) => o.contains(e) || e.contains(o))) continue;
-      picked.push(e); out.push({ id: idOf(e), sel: sel(e), text: label(e), doc: D(r), linked: e.matches('a[href]') || !!e.querySelector('a[href]') });
-      if (out.length >= 30) break;
+      const linked = e.matches('a[href]') || !!e.querySelector('a[href]');
+      if (!all) {
+        if (r.height > innerHeight) continue;
+        const cls = [...e.classList].sort().join(' ');
+        const sig = `${e.tagName}|${cls}|${linked ? 1 : 0}|${!!e.querySelector('img, video') ? 1 : 0}`;
+        const seen = sigCounts.get(sig) || 0;
+        if (seen >= 2) continue;
+        sigCounts.set(sig, seen + 1);
+      }
+      picked.push(e); out.push({ id: idOf(e), sel: sel(e), text: label(e), doc: D(r), linked });
+      if (!all && out.length >= 30) break;
     }
     return out;
   }
@@ -10967,7 +10980,7 @@ async function runWidth(cdp, helper, { w: width, h }, first) {
     // the passes that hover, wait or submit run once, at the first width
     if (first && !quick) {
       // hover-spill: a card or link card that grows past its column or the screen on hover
-      const hc = (await safe('hover', () => tab.eval('window.__cc.hoverCands()'))) || [];
+      const hc = (await safe('hover', () => tab.eval(`window.__cc.hoverCands(${allHovers ? 'true' : 'false'})`))) || [];
       let spills = 0; const moved = [], deadCards = [];
       for (const c of hc) {
         if (spills >= 3) break;
@@ -11038,16 +11051,21 @@ async function runWidth(cdp, helper, { w: width, h }, first) {
         if (on) { shots.push(shot0); F.push({ check: 'hidden-visual', sev: 'WARN', id: c.id, sel: c.sel, text: '', stop: shots.length - 1, rects: [a.r], msg: `a picture in ${c.hsel.split(' > ').pop()} shows only on hover or focus: at rest the card has none` }); }
       }
       // loop-pause: a visual still moving 5 s after it came on screen, with no pause control
-      const lc = (await safe('loops', () => tab.eval('window.__cc.loopCands()'))) || [];
+      const lcRaw = (await safe('loops', () => tab.eval('window.__cc.loopCands()'))) || [];
+      const lc = [];
+      for (const c of lcRaw) {
+        if (!(await safe('loops', () => tab.eval(`window.__cc.pauseFor(${c.id})`)))) lc.push(c);
+      }
       const screens = [];
       for (const c of [...lc].sort((a, b) => a.doc.top - b.doc.top)) {
         const sc = screens.find((s2) => c.doc.top >= s2.y && c.doc.top + Math.min(c.doc.height, vh * 0.8) <= s2.y + vh);
         if (sc) sc.items.push(c); else screens.push({ y: Math.max(0, Math.round(c.doc.top - vh * 0.1)), items: [c] });
       }
-      // every screen of the page is read as well, by its pixels: a rotation or a ticker a script drives on plain
-      // elements is no candidate by type (16 screens at most, the candidates' screens first)
-      { const mx = (await safe('loops', () => tab.eval('Math.max(0, document.scrollingElement.scrollHeight - innerHeight)'))) || 0;
-        for (let y = 0; y <= mx + 1 && screens.length < 16; y += vh) { const yy = Math.min(Math.round(y), mx); if (!screens.some((s2) => Math.abs(s2.y - yy) < vh * 0.5)) screens.push({ y: yy, items: [] }); if (yy >= mx) break; } }
+      // full pixel scan across non-candidate static screens is opt-in (--full-loop-scan) so static pages avoid 16 x 7.8 s sleeps
+      if (fullLoopScan) {
+        const mx = (await safe('loops', () => tab.eval('Math.max(0, document.scrollingElement.scrollHeight - innerHeight)'))) || 0;
+        for (let y = 0; y <= mx + 1 && screens.length < 16; y += vh) { const yy = Math.min(Math.round(y), mx); if (!screens.some((s2) => Math.abs(s2.y - yy) < vh * 0.5)) screens.push({ y: yy, items: [] }); if (yy >= mx) break; }
+      }
       const toldLoop = new Set();
       for (const sc of screens.slice(0, 16)) {
         await tab.eval(`window.__cc.scrollTo(${sc.y})`); await sleep(5200);

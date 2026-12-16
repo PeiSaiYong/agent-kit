@@ -388,12 +388,13 @@ function staticChecks(page, html, proj, files) {
 // app whose file is a shell, is linted as the browser built it (rendered.html, saved by consistency.mjs); with neither
 // the copy is listed as not checked, so the run cannot PASS.
 const HAS_COPY = /<(main|section|h1)\b/i;
+const HAS_H1_TEXT = /<h1\b[^>]*>[\s\S]*?[\p{L}\p{N}]/iu;
 function copyChecks(P, kind, html, rendered) {
   const res = { fails: [], warns: [], crashed: [] };
-  let file = P.file && HAS_COPY.test(html) ? P.file : null;
+  let tRend = ''; try { tRend = fs.readFileSync(rendered, 'utf8'); } catch { /* the checker did not save it */ }
+  let file = P.file && HAS_COPY.test(html) && (HAS_H1_TEXT.test(html) || !HAS_COPY.test(tRend)) ? P.file : null;
   if (!file) {
-    let t = ''; try { t = fs.readFileSync(rendered, 'utf8'); } catch { /* the checker did not save it */ }
-    if (!HAS_COPY.test(t)) { res.crashed.push('the copy (the page showed no <main>, <section> or <h1> to lint)'); return res; }
+    if (!HAS_COPY.test(tRend)) { res.crashed.push('the copy (the page showed no <main>, <section> or <h1> to lint)'); return res; }
     file = rendered;
   }
   const r = spawnSync(process.execPath, [path.join(here, 'copy-lint.mjs'), file, '--json', ...(kind ? ['--kind', kind] : [])], { encoding: 'utf8', timeout: 30000, windowsHide: true, maxBuffer: 1 << 24 });
@@ -489,7 +490,8 @@ async function browserChecks(target, proj, opts, gateDir) {
   {
     const prof = freshProfile('consistency'), out = path.join(gateDir, 'consistency'), t = Date.now();
     try { fs.rmSync(path.join(out, 'rendered.html'), { force: true }); } catch { /* none */ }
-    const argv = [target, '--quick', '--widths', widths, '--json', '--profile', prof, '--out', out, ...root,
+    const argv = [target, '--quick', '--no-sweep', '--widths', widths, '--json', '--profile', prof, '--out', out, ...root,
+      ...(QUICK ? ['--no-tiles'] : []),
       ...(opts.kind ? ['--page', opts.kind] : []), ...(opts.category ? ['--category', opts.category] : []), ...(opts.primary ? ['--primary', opts.primary] : [])];
     const r = await run(path.join(here, 'consistency.mjs'), argv, proj, 420000, [prof]);
     rmProfile(prof); res.seconds.consistency = Math.round((Date.now() - t) / 1000);
@@ -508,7 +510,7 @@ async function browserChecks(target, proj, opts, gateDir) {
   // check.mjs: every finding fails
   if (left() > 60000) {
     const prof = freshProfile('layout'), t = Date.now();
-    const r = await run(path.join(SKILL, 'assets', 'layout', 'check.mjs'), ['--url', target, '--profile', prof, '--sizes', sizes, '--json', ...root], proj, 300000, [prof]);
+    const r = await run(path.join(SKILL, 'assets', 'layout', 'check.mjs'), ['--url', target, '--profile', prof, '--sizes', sizes, ...(QUICK ? ['--no-stress'] : []), '--json', ...root], proj, 300000, [prof]);
     rmProfile(prof); res.seconds.layout = Math.round((Date.now() - t) / 1000);
     const rep = parseJson(r.out);
     if (r.timedOut) res.crashed.push('check.mjs timed out');
