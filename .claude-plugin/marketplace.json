@@ -5,13 +5,13 @@
   },
   "metadata": {
     "description": "Universal multi-harness pstack agent kit for Antigravity, Claude Code, OpenAI Codex, and Cursor.",
-    "version": "0.15.57"
+    "version": "0.15.58"
   },
   "plugins": [
     {
       "name": "pstack",
       "source": "./harness/claude-code",
-      "version": "0.15.57",
+      "version": "0.15.58",
       "description": "if you want to go fast, go deep first. pstack helps you write less, but higher quality code. rigorous agent workflows you can parallelize with confidence."
     }
   ]

@@ -1,7 +1,7 @@
 ---
 name: taste-skill
 description: >-
-  tasteskill 2.5.1, the anti-slop frontend skill. Builds professional company websites at the level
+  tasteskill 2.5.3, the anti-slop frontend skill. Builds professional company websites at the level
   of figma.com and x.ai: plain copy in a voice of its own, one system, one section per screen,
   equal edges, real photographs and real product UI (licensed stand-in photographs when the client
   has none; a product render only when the brief asks for 3D), a hero entrance and one or two dealt
@@ -19,7 +19,7 @@ hooks:
           timeout: 600
 ---
 
-# tasteskill 2.5
+# tasteskill 2.5.3
 
 Build the website a good company would ship: it says plainly what is sold, shows the real thing on
 every screen, and looks made for this client, not from a template and not like an art piece.
@@ -257,33 +257,56 @@ Read `copy.md`, `copy-voice.md`, `system.md`, `layout-v4.md` and `sections.md` i
    Forms). Credits: the one footer line from `photos.mjs credits`, once the markup uses the
    photographs (it reads the page). Copy the hero's tile from `shoot.mjs` beside the page as `share.jpg`.
 
-6. **Check and look.** Only the skill's scripts, each running one headless Chrome with WebGL on the
-   CPU, closed by its own PID, one at a time in the foreground with a 10-minute timeout; never in
-   the background, a windowed browser or a browser tool.
-   Each serves the page file itself over http on 127.0.0.1 (never `file://`), so no server is needed;
-   for a built page whose links start at the site root (`/_astro/page.css`), pass `--root` with the build folder (`dist`).
-   `--profile <dir>` is the Chrome profile: a folder of its own in the OS temp folder or in the
-   project's `.taste-skill` folder (`.taste-skill/chrome-check`), never outside the project (no
-   `../`); a relative one that leads out of it is replaced by `.taste-skill/chrome-<script>`. Then:
+6. **Check and look (full coverage across every page and breakpoint).** Use only the skill's
+   scripts, each running headless Chrome with WebGL on the CPU and closed by its own PID; never a
+   windowed browser or a browser tool. Each serves a page file over http on `127.0.0.1` (never
+   `file://`), so no external server is needed; for a built page whose links start at the site root
+   (`/_astro/page.css`), pass `--root` with the build folder (`dist`). `--profile <dir>` is an
+   isolated Chrome profile folder in the OS temp folder or `.taste-skill/chrome-<name>` (never `../`).
 
-   ```bash
-   node <skill>/scripts/copy-lint.mjs index.html --kind <kind>
-   node <skill>/scripts/consistency.mjs index.html --widths 1440,1024,820,768,390 --rhythm-widths 1440,820,768,390 --profile <dir> --page <kind> --category "<what is sold>" --primary "<main action>"
-   node <skill>/assets/layout/check.mjs --url index.html --profile <dir> --sizes 1440x900,1024x768,820x1180,768x1024,390x844 --shots shots/layout
-   node <skill>/scripts/shoot.mjs --url index.html --w 1440 --out shots/1440.png --profile <dir>
-   node <skill>/scripts/perf.mjs index.html --profile <dir>
-   ```
+   - **Single-page or flagship/home page (`index.html`):** Run the full breakpoint pass (`1440`,
+     `1024`, `820`, `768`, `390` - the intermediate `1280,1152,896` hero sweep and the `320` narrow
+     overflow/tap pass run automatically, `check.mjs --shots` captures section frames across all 5
+     sizes, and full-page `shoot.mjs` stitches run at `1440` and `390`):
 
-   Shoot 1024, 820x1180, 768x1024 and 390 as well. Every `check.mjs` finding fails the page (no `--no-stress`).
-   copy-lint opens no browser and takes under a second. Fix every FAIL (a copy-lint WARN too, or say
-   why it stays) and read the copy aloud (`copy-voice.md` section 6); shoot again and read every
-   screenshot against the checklist. In the fix rounds run `consistency.mjs --quick --widths
-   1440,390`. Then the gate, which runs the checker at 1440 and 390 every time, walks the page at 320
-   for overflow, collide and tap-size, and runs copy-lint, whose FAILs block like the checker's:
+     ```bash
+     node <skill>/scripts/consistency.mjs index.html --widths 1440,1024,820,768,390 --rhythm-widths 1440,820,768,390 --profile <dir-1> --page <kind> --category "<what is sold>" --primary "<main action>"
+     node <skill>/scripts/copy-lint.mjs <index.html or .taste-skill/consistency/rendered.html for SPA shells> --kind <kind>
+     node <skill>/assets/layout/check.mjs --url index.html --profile <dir-2> --sizes 1440x900,1024x768,820x1180,768x1024,390x844 --shots shots/layout
+     node <skill>/scripts/perf.mjs index.html --profile <dir-3>
+     node <skill>/scripts/shoot.mjs --url index.html --w 1440 --out shots/1440.png --profile <dir-4>
+     node <skill>/scripts/shoot.mjs --url index.html --w 390 --out shots/390.png --profile <dir-5>
+     ```
 
-   ```bash
-   node <skill>/scripts/gate.mjs index.html
-   ```
+     Add `shoot.mjs` at `1024` / `820` / `768` whenever inspecting a finding at that breakpoint.
+     Every `check.mjs` finding fails the page (no `--no-stress` on the flagship page). `copy-lint.mjs`
+     opens no browser and takes under a second (always pass `.taste-skill/consistency/rendered.html`
+     when `index.html` is a client-rendered shell without a populated `<h1>`).
+   - **Multi-page sites and multi-page reworks (`2+` routes):** Check **every** built or reworked
+     route - never drop sub-pages or tablet widths. Run the full flagship pass above on the primary /
+     home page (and on any sub-page that introduces its own bespoke interactive scene, WebGL canvas,
+     or form not present on the home page), and check **all remaining routes in batches of 2-3
+     parallel workers** (each worker with its own isolated `--profile`, `--out .taste-skill/sub-<slug>`,
+     and `--port <5210+n*20>`) across **desktop (`1440`), portrait tablet (`768`), and phone (`390` +
+     automatic `320` narrow pass)**. Run `consistency.mjs` before `copy-lint.mjs` so client-rendered /
+     SPA routes lint `.taste-skill/sub-<slug>/rendered.html`:
+
+     ```bash
+     node <skill>/scripts/consistency.mjs <subpage.html> --quick --widths 1440,768,390 --rhythm-widths 1440,768,390 --no-tiles --out .taste-skill/sub-<slug> --port <5210+n*20> --profile <own-dir-1> --page <sub-kind> --category "<what is sold>" --primary "<main action>"
+     node <skill>/scripts/copy-lint.mjs <subpage.html or .taste-skill/sub-<slug>/rendered.html> --kind <sub-kind>
+     node <skill>/assets/layout/check.mjs --url <subpage.html> --sizes 1440x900,768x1024,390x844 --profile <own-dir-2>
+     ```
+
+   - **Fix rounds:** Fix every FAIL (and every `copy-lint` WARN, or state why it stays) and read the
+     copy aloud (`copy-voice.md` section 6). Re-check the edited page(s) with
+     `consistency.mjs --quick --widths 1440,768,390 --rhythm-widths 1440,768,390 --no-tiles --page <kind> --category "<what is sold>" --primary "<main action>"`
+     and `check.mjs --sizes 1440x900,768x1024,390x844`, and re-shoot `1440` and `390` on changed
+     pages to inspect against the checklist. Then run the finish gate on the armed target (which
+     checks `1440`, `390`, `320`, the `1280,1152,1024,896,768` hero sweep, layout, and `copy-lint`):
+
+     ```bash
+     node <skill>/scripts/gate.mjs index.html
+     ```
 
    Fix what it lists and run it again until its last line is `GATE: PASS` or `GATE: OPEN`, three
    rounds at most (in Claude Code it also runs when you finish; a stop before your first gate run is

@@ -1860,7 +1860,7 @@ const quick = true;
 const widthsOf = (ctx) => String((ctx.flags && ctx.flags['rhythm-widths']) || '1440,768,390').split(',').map((v) => parseInt(v, 10)).filter((v) => v > 0);
 function when(ctx) {
   const ws = widthsOf(ctx);
-  return (ctx.quick ? ws.slice(0, 1) : ws).includes(ctx.width);
+  return (ctx.quick && !(ctx.flags && ctx.flags.explicit) ? ws.slice(0, 1) : ws).includes(ctx.width);
 }
 
 // ---------------------------------------------------------------- the in-page probe (serialised: nothing from module scope)
@@ -4522,8 +4522,8 @@ const PORT = Number(opt('port', '5200'));
 const asJson = has('json');
 const quick = has('quick');
 const keepStops = has('stops');
-const flagNoSweep = has('no-sweep'), flagSweep = has('sweep');
-const noSweep = flagNoSweep || !flagSweep;
+const flagNoSweep = has('no-sweep'); has('sweep');
+const noSweep = flagNoSweep;
 // the narrow pass: the page at 320 wide for collide, tap-size, the fold and what runs past the screen's edge (--narrow <w>;
 // --no-narrow skips it); on by default whenever a width of the run is a phone
 const NARROW = has('no-narrow') ? 0 : Number(opt('narrow', WIDTHS.some((w) => w.w < 700) ? '320' : '0')) || 0;
@@ -4533,7 +4533,8 @@ const noSlow = flagNoSlow || !flagSlow, noReduced = has('no-reduced');
 const fullLoopScan = has('full-loop-scan'), allHovers = has('all-hovers');
 const noHidden = has('no-hidden');
 // each block's own flags, and --no-<id> to skip it (read here, before the page argument)
-const MOD_FLAGS = new Map(MODULES.map((M) => [M.id, Object.fromEntries([['skip', has('no-' + M.id)], ...(M.flags || []).map((f) => [f.name, f.kind === 'bool' ? has(f.name) : opt(f.name, f.default ?? '')])])]));
+const rhythmExplicit = argv.includes('--rhythm-widths');
+const MOD_FLAGS = new Map(MODULES.map((M) => [M.id, Object.fromEntries([['skip', has('no-' + M.id)], ...(M.id === 'rhythm' ? [['explicit', rhythmExplicit]] : []), ...(M.flags || []).map((f) => [f.name, f.kind === 'bool' ? has(f.name) : opt(f.name, f.default ?? '')])])]));
 const modOff = (M) => MOD_FLAGS.get(M.id).skip || (quick && M.quick === false);
 // the copy checks' terms (from a study of fifteen sites): what is sold, for whom, where, the product names, the main action
 const CATEGORY = opt('category', ''), AUDIENCE = opt('audience', ''), PLACE = opt('place', ''), PRODUCTS = opt('products', ''), PRIMARY = opt('primary', '');
@@ -7461,23 +7462,16 @@ function lib() {
     return out;
   }
   function isShownNow(id) { fresh(); const e = els.get(id); return !!e && effOpacity(e) >= 0.4 && CS(e).visibility !== 'hidden'; }
-  // cards and link cards, hovered one by one for hover-spill
+  // cards and link cards, hovered one by one for hover-spill and hover-move (up to 30 by default; --all-hovers removes the cap)
   function hoverCands(all) {
-    const vw = vwNow(), out = [], picked = [], sigCounts = new Map();
+    const vw = vwNow(), out = [], picked = [];
     for (const e of document.body.querySelectorAll('a[href], .card, article, li')) {
       if (inFixed(e) || inDrawn(e) || inChrome(e, 'footer, dialog')) continue;
       const r = e.getBoundingClientRect(); if (r.width < 120 || r.height < 80 || r.width > vw * 0.9 || !shown(e, r)) continue;
       if (!surface(e) && !e.querySelector('img, video')) continue;
       if (picked.some((o) => o.contains(e) || e.contains(o))) continue;
+      if (!all && r.height > innerHeight) continue;
       const linked = e.matches('a[href]') || !!e.querySelector('a[href]');
-      if (!all) {
-        if (r.height > innerHeight) continue;
-        const cls = [...e.classList].sort().join(' ');
-        const sig = `${e.tagName}|${cls}|${linked ? 1 : 0}|${!!e.querySelector('img, video') ? 1 : 0}`;
-        const seen = sigCounts.get(sig) || 0;
-        if (seen >= 2) continue;
-        sigCounts.set(sig, seen + 1);
-      }
       picked.push(e); out.push({ id: idOf(e), sel: sel(e), text: label(e), doc: D(r), linked });
       if (!all && out.length >= 30) break;
     }
@@ -7507,16 +7501,19 @@ function lib() {
   function hoverBox(id) {
     const e = els.get(id); if (!e) return null;
     const r = e.getBoundingClientRect(), p = e.parentElement, pr = p.getBoundingClientRect(), pc = getComputedStyle(p);
-    return { r: R(r), box: { left: pr.left + (parseFloat(pc.paddingLeft) || 0), right: pr.right - (parseFloat(pc.paddingRight) || 0), top: pr.top, bottom: pr.bottom }, vw: vwNow(), vh: innerHeight };
+    const cx = Math.round(r.left + r.width / 2), cy = Math.round(r.top + r.height / 2);
+    const hitEl = cx >= 0 && cx < innerWidth && cy >= 0 && cy < innerHeight ? document.elementFromPoint(cx, cy) : null;
+    const hit = !!hitEl && (e === hitEl || e.contains(hitEl) || hitEl.contains(e));
+    return { r: R(r), hit, box: { left: pr.left + (parseFloat(pc.paddingLeft) || 0), right: pr.right - (parseFloat(pc.paddingRight) || 0), top: pr.top, bottom: pr.bottom }, vw: vwNow(), vh: innerHeight };
   }
   // the site's bar (a header under 200px at the top of the page, its wordmark and links): its own small motion is not a
   // visual; a hero written as <header class="hero"> is a section like any other
   const inSiteBar = (e) => { const h = e.closest('header, [role="banner"]'); if (!h) return false; const r = h.getBoundingClientRect(); return r.height < 200 && r.top + scrollY < 120; };
-  // visuals that may loop: grounds, fragments, canvases, films, endless CSS animations
-  function loopCands() {
+  // visuals that may loop: grounds, fragments, canvases, films, endless CSS animations, and JS rAF / timer loopers
+  async function loopCands() {
     const out = [], picked = [];
     const take = (e) => {
-      if (inFixed(e) || e.closest('dialog, nav, [role="navigation"]') || inSiteBar(e) || picked.some((o) => o.contains(e))) return;
+      if (!e || !e.isConnected || inFixed(e) || e.closest('dialog, nav, [role="navigation"]') || inSiteBar(e) || picked.some((o) => o.contains(e))) return;
       const r = e.getBoundingClientRect(); if (r.width < 60 || r.height < 40 || !shown(e, r)) return;
       for (let i = picked.length - 1; i >= 0; i--) if (e.contains(picked[i])) { picked.splice(i, 1); out.splice(i, 1); }
       picked.push(e); out.push({ id: idOf(e), sel: sel(e), text: label(e), doc: D(r) });
@@ -7526,6 +7523,19 @@ function lib() {
     if (document.getAnimations) for (const a of document.getAnimations()) {
       try { if (a.effect.getComputedTiming().iterations !== Infinity) continue; } catch { continue; }
       const e = a.effect && a.effect.target; if (e instanceof Element) take(e);
+    }
+    for (const id of loopers) take(els.get(id));
+    fresh();
+    const s1 = takeSnap('all'), sl1 = new Map();
+    for (const [id] of s1.m) { const el = els.get(id); if (el) sl1.set(id, `${el.scrollLeft || 0}|${el.scrollTop || 0}|${CS(el).backgroundPosition || ''}`); }
+    await wait(350);
+    fresh();
+    const s2 = takeSnap('all');
+    for (const [id, v] of s2.m) {
+      const u = s1.m.get(id), el = els.get(id);
+      if (!u || !el) continue;
+      const sl2 = `${el.scrollLeft || 0}|${el.scrollTop || 0}|${CS(el).backgroundPosition || ''}`;
+      if (vdist(u, v).d > 0.012 || sl1.get(id) !== sl2) take(el);
     }
     return out.slice(0, 40);
   }
@@ -8424,8 +8434,9 @@ function lib() {
       if (inDrawn(i) || !i.naturalWidth || i.srcset || (i.closest('picture') && i.closest('picture').querySelector('source[srcset]'))) continue;
       const r = i.getBoundingClientRect(); if (r.width < 120 || r.height < 80 || !visible(i)) continue;
       const src = i.currentSrc || i.src; if (/\.svg(\?|#|$)|^data:/i.test(src)) continue;
-      const e = performance.getEntriesByName(src)[0], kb = e ? Math.round((e.encodedBodySize || e.decodedBodySize || e.transferSize || 0) / 1024) : 0;
-      if (i.naturalWidth >= 3 * r.width && i.naturalWidth >= 1200 && kb >= 150) out.heavy.push({ id: idOf(i), sel: sel(i), text: src.split('/').pop().slice(0, 50), nw: i.naturalWidth, w: Math.round(r.width), kb, lazy: i.loading === 'lazy', doc: doc(i) });
+      const e = performance.getEntriesByName(src)[0], rawBytes = e ? (e.encodedBodySize || e.decodedBodySize || e.transferSize || 0) : 0, kb = Math.round(rawBytes / 1024);
+      const fail = rawBytes > 400 * 1024 && i.naturalWidth > 4 * r.width;
+      if ((i.naturalWidth >= 3 * r.width && i.naturalWidth >= 1200 && rawBytes >= 150 * 1024) || fail) out.heavy.push({ id: idOf(i), sel: sel(i), text: src.split('/').pop().slice(0, 50), nw: i.naturalWidth, w: Math.round(r.width), kb, fail, lazy: i.loading === 'lazy', doc: doc(i) });
     }
     // a number broken from its unit at the end of a line ("250 / W")
     const tw = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); let n;
@@ -9203,7 +9214,7 @@ function helperLib() {
 // loads moments.js on its own sets <html data-moments-ready> once its moments are mounted (the checks count a moment
 // only when it is mounted, so they wait for it)
 async function waitReady(tab) {
-  await tab.eval(`new Promise((res) => { const t0 = performance.now(); const sys = [...document.scripts].some((s) => /system\\.js/.test(s.src)) || !!document.querySelector('[data-fx], [data-ui-load]'); const mo = !!document.querySelector('[data-moment]') && [...document.querySelectorAll('script[src], link[rel="modulepreload"]')].some((s) => /moments\\/moments\\.js/.test(s.src || s.href)); const tick = () => { const d = document.documentElement.dataset; if (((d.ready || !sys) && (!mo || d.momentsReady)) || performance.now() - t0 > 12000) res(1); else setTimeout(tick, 150); }; tick(); })`, 20000).catch(() => {});
+  await tab.eval(`new Promise((res) => { const t0 = performance.now(); const resOk = (u) => { if (!u) return false; const e = performance.getEntriesByName(u)[0]; return !e || (!(e.responseStatus >= 400) && !(document.readyState === 'complete' && e.responseEnd > 0 && e.encodedBodySize === 0 && e.decodedBodySize === 0 && e.transferSize === 0)); }; const sysEl = [...document.scripts].find((s) => /(?:^|\\/)system\\.js(?:[?#]|$)/.test(s.src)); const hasMoment = !!document.querySelector('[data-moment]'); const moScript = hasMoment ? [...document.scripts].find((s) => /(?:^|\\/)moments\\/moments\\.js(?:[?#]|$)/.test(s.src)) : null; const moPreload = hasMoment ? [...document.querySelectorAll('link[rel="modulepreload"]')].find((l) => /(?:^|\\/)moments\\/moments\\.js(?:[?#]|$)/.test(l.href)) : null; const fxEls = [...document.querySelectorAll('[data-fx], [data-ui-load]')]; const tick = () => { const d = document.documentElement.dataset, dt = performance.now() - t0, sys = !!sysEl && resOk(sysEl.src), mo = (!!moScript && resOk(moScript.src)) || (sys && !!moPreload && resOk(moPreload.href)), fxDone = sys || !fxEls.length || fxEls.every((el) => el.hasAttribute('data-fx-mounted') || el.querySelector('canvas, svg, img, video') || el.childElementCount > 0); if (((d.ready || !sys) && (!mo || d.momentsReady) && (fxDone || dt > 1200)) || dt > 12000) res(1); else setTimeout(tick, 100); }; tick(); })`, 20000).catch(() => {});
 }
 
 const relLum = (c) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }; return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b); };
@@ -9582,8 +9593,10 @@ function extrasFindings(X, PG, AU, first, later, vw) {
     push('same-object', 'WARN', o, `one object, ${o.text}, is shown whole as the main visual of ${o.n} of the page's ${o.total} sections (${o.where.join(', ')}): the page shows one thing again and again in other views`, { more: o.more, fix: 'give each section its own kind of visual: the world it lives in, the crew or the people who use it, the product in use, its parts as close-ups, a diagram of how it works, or a type moment (a large word or figure); the object whole in three sections at most (the hero and two more)' });
   }
   if (vw < 700 && X.heavy && X.heavy.length) {
-    const h = [...X.heavy].sort((a, b) => b.kb - a.kb)[0];
-    push('photo-weight', 'WARN', h, `${X.heavy.length > 1 ? `${X.heavy.length} photographs are` : 'a photograph is'} 3x or more wider than drawn on the phone, with no srcset: ${h.text} is ${h.nw}px (${h.kb} KB${h.lazy ? ', lazy' : ''}) for a ${h.w}px frame; on a phone it arrives late and its frame shows only its ground until then`, { more: X.heavy.slice(1, 5).map((x) => x.doc), fix: 'give each photograph srcset and sizes (a 800px and a 1600px file), or a smaller file: the frame never shows empty' });
+    const isFail = (x) => Boolean(x.fail ?? (x.kb > 400 && x.nw > 4 * x.w));
+    const sorted = [...X.heavy].sort((a, b) => (isFail(b) - isFail(a)) || (b.kb - a.kb));
+    const h = sorted[0];
+    push('photo-weight', isFail(h) ? 'FAIL' : 'WARN', h, `${X.heavy.length > 1 ? `${X.heavy.length} photographs are` : 'a photograph is'} 3x or more wider than drawn on the phone, with no srcset: ${h.text} is ${h.nw}px (${h.kb} KB${h.lazy ? ', lazy' : ''}) for a ${h.w}px frame; on a phone it arrives late and its frame shows only its ground until then`, { more: sorted.slice(1, 5).map((x) => x.doc), fix: 'give each photograph srcset and sizes (a 800px and a 1600px file), or a smaller file: the frame never shows empty' });
   }
   for (const s of (X.stackGap || []).slice(0, 3)) push('proximity', 'WARN', s, `stacked at this width, the visual starts ${s.d}px under the text and buttons above it ("${s.text.slice(0, 30)}"): it reads glued to them`, { fix: 'give the stacked split the section\'s own gap between text and visual (40px or more on a phone)' });
   if (!first) return;
@@ -10981,32 +10994,48 @@ async function runWidth(cdp, helper, { w: width, h }, first) {
     if (first && !quick) {
       // hover-spill: a card or link card that grows past its column or the screen on hover
       const hc = (await safe('hover', () => tab.eval(`window.__cc.hoverCands(${allHovers ? 'true' : 'false'})`))) || [];
-      let spills = 0; const moved = [], deadCards = [];
+      let spills = 0, moveFails = 0, moveWarns = 0; const deadCards = [];
       for (const c of hc) {
-        if (spills >= 3) break;
-        await tab.eval(`window.__cc.scrollTo(${Math.max(0, Math.round(c.doc.top + c.doc.height / 2 - vh / 2))})`); await sleep(250);
-        const a = await safe('hover', () => tab.eval(`window.__cc.hoverBox(${c.id})`)); if (!a || a.r.top < 0 || a.r.top + a.r.height > vh) continue;
-        const xr = moved.length < 3 ? await safe('hover', () => tab.eval(`window.__cc.hoverXf(${c.id})`)) : null;
+        let a = await safe('hover', () => tab.eval(`window.__cc.hoverBox(${c.id})`));
+        if (!a || !a.hit || a.r.top < 4 || a.r.top + a.r.height > vh - 4) {
+          await tab.eval(`window.__cc.scrollTo(${Math.max(0, Math.round(c.doc.top + c.doc.height / 2 - vh / 2))})`); await sleep(220);
+          a = await safe('hover', () => tab.eval(`window.__cc.hoverBox(${c.id})`));
+        }
+        if (!a || a.r.top < 0 || a.r.top + a.r.height > vh) continue;
+        if (1 >= a.r.left && 1 <= a.r.left + a.r.width && vh - 2 >= a.r.top && vh - 2 <= a.r.top + a.r.height) {
+          await tab.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 }).catch(() => {});
+          await sleep(180);
+          a = (await safe('hover', () => tab.eval(`window.__cc.hoverBox(${c.id})`))) || a;
+        }
+        const xr = moveFails < 3 ? await safe('hover', () => tab.eval(`window.__cc.hoverXf(${c.id})`)) : null;
         const sg0 = c.linked ? await safe('hover', () => tab.eval(`window.__cc.hoverSig(${c.id})`)) : null;
         await tab.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: Math.round(a.r.left + a.r.width / 2), y: Math.round(a.r.top + a.r.height / 2) }).catch(() => {});
-        await sleep(450);
+        await sleep(420);
         const sg1 = sg0 ? await safe('hover', () => tab.eval(`window.__cc.hoverSig(${c.id})`)) : null;
         if (sg0 && sg1 && sg0.sig === sg1.sig && JSON.stringify(sg0.r) === JSON.stringify(sg1.r)) deadCards.push({ c, a, sg: sg1 });
         const b = await safe('hover', () => tab.eval(`window.__cc.hoverBox(${c.id})`));
-        const xa = moved.length < 3 ? await safe('hover', () => tab.eval(`window.__cc.hoverXf(${c.id})`)) : null;
-        const shot = await tab.shot();
+        const xa = moveFails < 3 ? await safe('hover', () => tab.eval(`window.__cc.hoverXf(${c.id})`)) : null;
         // hover-move: a tilt FAILs; a card that jumps more than 6px or grows past 1.03, or a picture zooming past 1.05, WARNs
         // (what the hover changed: a card already turned or scaled at rest is tilt's or the layout's)
+        let why = '';
         if (xa && xr && b) {
-          const lift = xr.ty - xa.ty, grow = xa.s / (xr.s || 1), zoom = xa.pic / (xr.pic || 1);
-          const why = (!xa.flat && xr.flat) ? 'turns in 3D (a tilt)' : Math.abs(xa.deg - xr.deg) >= 0.5 ? `rotates ${Math.round((xa.deg - xr.deg) * 10) / 10}deg (a tilt)` : lift >= 6.5 ? `lifts ${Math.round(lift)}px` : grow > 1.031 ? `grows to ${grow.toFixed(3)}x` : zoom > 1.051 ? `zooms its picture to ${zoom.toFixed(3)}x` : '';
-          if (why) { shots.push(shot); moved.push(c.id); F.push({ check: 'hover-move', sev: /tilt/.test(why) ? 'FAIL' : 'WARN', id: c.id, sel: c.sel, text: c.text, stop: shots.length - 1, rects: [b.r], msg: `on hover the card ${why}: a linked card lifts 2px and a photo zooms 1.02-1.03 inside its frame, nothing tilts (house rule)` }); }
+          const lift = xr.ty - xa.ty, growXf = xa.s / (xr.s || 1), zoom = xa.pic / (xr.pic || 1);
+          why = (!xa.flat && xr.flat) ? 'turns in 3D (a tilt)' : Math.abs(xa.deg - xr.deg) >= 0.5 ? `rotates ${Math.round((xa.deg - xr.deg) * 10) / 10}deg (a tilt)` : lift >= 6.5 ? `lifts ${Math.round(lift)}px` : growXf > 1.031 ? `grows to ${growXf.toFixed(3)}x` : zoom > 1.051 ? `zooms its picture to ${zoom.toFixed(3)}x` : '';
+        }
+        const isTilt = /tilt/.test(why);
+        const emitMove = !!why && (isTilt ? moveFails < 3 : moveWarns < 3);
+        const past = (q, bx) => Math.max(bx.left - q.left, q.left + q.width - bx.right, -q.left, q.left + q.width - b.vw);
+        const grow = b ? past(b.r, b.box) - Math.max(0, past(a.r, a.box)) : 0;
+        const emitSpill = spills < 3 && grow >= 12;
+        const shot = (emitMove || emitSpill) ? await tab.shot() : null;
+        if (emitMove && shot) {
+          shots.push(shot);
+          if (isTilt) moveFails++; else moveWarns++;
+          F.push({ check: 'hover-move', sev: isTilt ? 'FAIL' : 'WARN', id: c.id, sel: c.sel, text: c.text, stop: shots.length - 1, rects: [b.r], msg: `on hover the card ${why}: a linked card lifts 2px and a photo zooms 1.02-1.03 inside its frame, nothing tilts (house rule)` });
         }
         await tab.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: Math.round(vh - 2) }).catch(() => {});
         if (!b) continue;
-        const past = (q, bx) => Math.max(bx.left - q.left, q.left + q.width - bx.right, -q.left, q.left + q.width - b.vw);
-        const grow = past(b.r, b.box) - Math.max(0, past(a.r, a.box));
-        if (grow >= 12) { shots.push(shot); spills++; F.push({ check: 'hover-spill', sev: 'FAIL', id: c.id, sel: c.sel, text: c.text, stop: shots.length - 1, rects: [b.r, Object.assign({ left: b.box.left, top: b.box.top, width: b.box.right - b.box.left, height: b.box.bottom - b.box.top }, { ref: true })], msg: `on hover it runs ${Math.round(grow)}px past its column or the screen (${a.r.width}x${a.r.height} at rest, ${b.r.width}x${b.r.height} hovered)` }); }
+        if (emitSpill && shot) { shots.push(shot); spills++; F.push({ check: 'hover-spill', sev: 'FAIL', id: c.id, sel: c.sel, text: c.text, stop: shots.length - 1, rects: [b.r, Object.assign({ left: b.box.left, top: b.box.top, width: b.box.right - b.box.left, height: b.box.bottom - b.box.top }, { ref: true })], msg: `on hover it runs ${Math.round(grow)}px past its column or the screen (${a.r.width}x${a.r.height} at rest, ${b.r.width}x${b.r.height} hovered)` }); }
       }
       // hover-move, the other half (house rule and the judges: "hover shows no change on the tested card"): a linked card or a linked
       // photograph whose look, move and pictures are the same hovered as at rest. With the motion layer on it is a card the layer does not reach (a tile
@@ -11232,44 +11261,7 @@ async function runWidth(cdp, helper, { w: width, h }, first) {
   return { width, height, screens: stops, held: held.length, errors, findings: out.map(clean), glAsked };
 }
 
-// ---------------------------------------------------------------- the first screen between the main widths
-async function sweepWidth(cdp, w) {
-  const height = HEIGHTS[w] || 800;
-  const tab = await Tab.open(cdp, { width: w, height, mobile: false });
-  const F = [], errors = []; let shot = null, vw = w, vh = height;
-  try {
-    await tab.goto(url);
-    await tab.eval('document.fonts ? document.fonts.ready.then(() => 1) : 1', 15000).catch(() => {});
-    await waitReady(tab);
-    await sleep(1500);
-    await tab.eval(`(${lib.toString()})()`);
-    const m = await tab.eval('window.__cc.measure(0)', 120000);
-    vw = m.vw; vh = m.vh; shot = await tab.shot();
-    takePage(errors, m.errors);
-    // hero-fill at this width too (the readers' tablet is 768x1024: a hero that ends short shows the next heading)
-    const hf = await tab.eval('window.__cc.heroFill()', 30000).catch(() => null);
-    if (hf) F.push({ check: 'hero-fill', sev: 'FAIL', id: hf.id, sel: hf.sel, text: hf.text, rects: [{ left: 0, top: hf.top, width: vw, height: Math.max(4, vh - hf.top) }], msg: `the next section shows on the first screen: it starts at ${hf.top}px on a ${hf.vh}px screen (the hero ends at ${hf.heroBottom}px)` });
-    // a part caught mid-move (a card travelling between columns in a loop) is no spill: measured again 0.9 s later,
-    // only what stays where it was is told
-    await sleep(900);
-    await tab.eval(`(${lib.toString()})()`); // a fresh probe: each part is judged once per probe
-    const m2 = await tab.eval('window.__cc.measure(0)', 120000).catch(() => null);
-    const still = (f) => !m2 || m2.findings.some((g) => g.check === f.check && g.sel === f.sel && (!f.rects || !f.rects[0] || !g.rects || !g.rects[0] || (Math.abs(f.rects[0].left - g.rects[0].left) <= 4 && Math.abs(f.rects[0].top - g.rects[0].top) <= 4)));
-    for (const f of m.findings) if (/^(spill|off-viewport|cut-text)$/.test(f.check) && still(f)) F.push(f);
-    mergeCut(F); groupLike(F);
-    if (m.nav) {
-      for (const o of m.nav.outside) F.push({ check: 'nav', sev: 'FAIL', id: o.id, sel: o.sel, text: o.text, rects: [o.rect, Object.assign({}, m.nav.bar.rect, { ref: true })], msg: `"${o.text}" sits outside the nav bar ${m.nav.bar.sel}` });
-      for (const x of m.nav.wraps) F.push({ check: 'nav', sev: 'FAIL', id: x.id, sel: x.sel, text: x.text, rects: [x.rect], msg: 'nav link wraps to a second line' });
-      if (m.nav.rowsWrap) F.push({ check: 'nav', sev: 'FAIL', id: m.nav.id, sel: m.nav.rowsWrap.sel, text: '', rects: [m.nav.rowsWrap.rect], msg: `nav links wrap onto ${m.nav.rowsWrap.rows} rows` });
-    }
-    if (m.docWidth > m.vw + 1) F.push({ check: 'off-viewport', sev: 'FAIL', id: 0, sel: '(the page)', text: '', rects: [], msg: `the page is ${m.docWidth}px wide on a ${m.vw}px screen and scrolls sideways` });
-  } catch (e) {
-    lose(errors, 'first screen', e);
-  } finally {
-    await tab.close();
-  }
-  return { w, vw, vh, shot, F, errors };
-}
+// ---------------------------------------------------------------- the narrow pass & between-width sweep
 // the narrow pass: every block that runs past the screen's edge at 320 (the page walked to its foot first, so lazy
 // pictures and reveals are there); one outermost block each, a crop of the first three
 function narrowProbe() {
@@ -11342,21 +11334,82 @@ async function narrowPass(cdp, helper, w) {
 }
 async function runSweep(cdp, helper, main) {
   const told = new Map(), out = [], errors = [], widths = [], lostAt = [];
-  const mainKeys = new Set(main.flatMap((w) => w.findings.map((f) => f.check + '|' + f.sel)));
-  let n = 0;
-  for (const w of SWEEP) {
-    if (WIDTHS.some((x) => Math.abs(x.w - w) <= 8)) continue;
-    widths.push(w);
-    const r = await sweepWidth(cdp, w);
-    errors.push(...r.errors.map((e) => `${w}: ${e}`));
-    for (const l of r.errors.lost || []) lostAt.push({ w, l });
-    for (const f of r.F.sort(bySev)) {
-      const key = f.check + '|' + f.sel;
-      if (mainKeys.has(key)) continue; // told at a main width
-      if (told.has(key)) { told.get(key).also.push(w); continue; }
-      const g = Object.assign(f, { width: w, also: [] }); told.set(key, g); out.push(g);
-      if (r.shot && f.rects && f.rects.length) await cropTo(helper, r.shot, f, r.vw, r.vh, `sweep-${w}-${String(++n).padStart(2, '0')}-${f.check}.jpg`);
+  const mainSev = new Map();
+  for (const w of main) for (const f of w.findings) {
+    const k = f.check + '|' + f.sel;
+    if (f.sev === 'FAIL' || !mainSev.has(k)) mainSev.set(k, f.sev);
+  }
+  const coveredAtMain = (f) => mainSev.get(f.check + '|' + f.sel) === 'FAIL' || (mainSev.has(f.check + '|' + f.sel) && f.sev !== 'FAIL');
+  const todo = SWEEP.filter((w) => !WIDTHS.some((x) => x.w === w));
+  if (!todo.length) return { widths, errors, findings: [] };
+  let n = 0, tab = null;
+  try {
+    tab = await Tab.open(cdp, { width: todo[0], height: HEIGHTS[todo[0]] || 800, mobile: false });
+    await tab.goto(url);
+    await tab.eval('document.fonts ? document.fonts.ready.then(() => 1) : 1', 15000).catch(() => {});
+    await waitReady(tab);
+    await sleep(600);
+    for (const w of todo) {
+      widths.push(w);
+      const height = HEIGHTS[w] || 800, wErr = [], F = [];
+      let shot = null, vw = w, vh = height;
+      try {
+        await tab.send('Emulation.setDeviceMetricsOverride', { width: w, height, deviceScaleFactor: 1, mobile: false });
+        await tab.eval('(scrollTo(0, 0), delete window.__cc, 1)');
+        await sleep(220);
+        await tab.eval(`(${lib.toString()})()`);
+        const m = await tab.eval('window.__cc.measure(0)', 120000);
+        vw = m.vw; vh = m.vh;
+        takePage(wErr, m.errors);
+        const hf = await tab.eval('window.__cc.heroFill()', 30000).catch(() => null);
+        if (hf) F.push({ check: 'hero-fill', sev: 'FAIL', id: hf.id, sel: hf.sel, text: hf.text, rects: [{ left: 0, top: hf.top, width: vw, height: Math.max(4, vh - hf.top) }], msg: `the next section shows on the first screen: it starts at ${hf.top}px on a ${hf.vh}px screen (the hero ends at ${hf.heroBottom}px)` });
+        const cands = m.findings.filter((f) => /^(spill|off-viewport|cut-text)$/.test(f.check));
+        if (cands.length) {
+          await sleep(900);
+          await tab.eval('(delete window.__cc, 1)');
+          await tab.eval(`(${lib.toString()})()`);
+          const m2 = await tab.eval('window.__cc.measure(0)', 120000).catch(() => null);
+          const still = (f) => !m2 || m2.findings.some((g) => g.check === f.check && g.sel === f.sel && (!f.rects || !f.rects[0] || !g.rects || !g.rects[0] || (Math.abs(f.rects[0].left - g.rects[0].left) <= 4 && Math.abs(f.rects[0].top - g.rects[0].top) <= 4)));
+          for (const f of cands) if (still(f)) F.push(f);
+        }
+        mergeCut(F); groupLike(F);
+        if (m.nav) {
+          for (const o of m.nav.outside) F.push({ check: 'nav', sev: 'FAIL', id: o.id, sel: o.sel, text: o.text, rects: [o.rect, Object.assign({}, m.nav.bar.rect, { ref: true })], msg: `"${o.text}" sits outside the nav bar ${m.nav.bar.sel}` });
+          for (const x of m.nav.wraps) F.push({ check: 'nav', sev: 'FAIL', id: x.id, sel: x.sel, text: x.text, rects: [x.rect], msg: 'nav link wraps to a second line' });
+          if (m.nav.rowsWrap) F.push({ check: 'nav', sev: 'FAIL', id: m.nav.id, sel: m.nav.rowsWrap.sel, text: '', rects: [m.nav.rowsWrap.rect], msg: `nav links wrap onto ${m.nav.rowsWrap.rows} rows` });
+        }
+        if (m.docWidth > m.vw + 1) F.push({ check: 'off-viewport', sev: 'FAIL', id: 0, sel: '(the page)', text: '', rects: [], msg: `the page is ${m.docWidth}px wide on a ${m.vw}px screen and scrolls sideways` });
+      } catch (e) {
+        lose(wErr, 'first screen', e);
+      }
+      errors.push(...wErr.map((e) => `${w}: ${e}`));
+      for (const l of wErr.lost || []) lostAt.push({ w, l });
+      const novel = F.sort(bySev).filter((f) => !coveredAtMain(f));
+      const needsShot = (f) => { const prev = told.get(f.check + '|' + f.sel); return (!prev || (prev.sev !== 'FAIL' && f.sev === 'FAIL')) && f.rects && f.rects.length; };
+      if (novel.some(needsShot)) shot = await tab.shot().catch(() => null);
+      for (const f of novel) {
+        const key = f.check + '|' + f.sel;
+        if (told.has(key)) {
+          const prev = told.get(key);
+          if (prev.sev !== 'FAIL' && f.sev === 'FAIL') {
+            const also = [...prev.also, prev.width];
+            Object.assign(prev, f, { width: w, also });
+            if (shot && f.rects && f.rects.length) await cropTo(helper, shot, prev, vw, vh, `sweep-${w}-${String(++n).padStart(2, '0')}-${f.check}.jpg`);
+          } else prev.also.push(w);
+          continue;
+        }
+        const g = Object.assign(f, { width: w, also: [] }); told.set(key, g); out.push(g);
+        if (shot && f.rects && f.rects.length) await cropTo(helper, shot, f, vw, vh, `sweep-${w}-${String(++n).padStart(2, '0')}-${f.check}.jpg`);
+      }
     }
+  } catch (e) {
+    for (const w of todo.filter((x) => !widths.includes(x))) {
+      widths.push(w); const wErr = []; lose(wErr, 'first screen', e);
+      errors.push(...wErr.map((err) => `${w}: ${err}`));
+      for (const l of wErr.lost || []) lostAt.push({ w, l });
+    }
+  } finally {
+    if (tab) await tab.close();
   }
   // a width of the sweep that lost a probe: its checks are partly measured there, never a PASS
   for (const w of widths) for (const f of lostFindings(lostAt.filter((x) => x.w === w).map((x) => x.l), out.filter((x) => x.width === w))) out.push(Object.assign(f, { width: w, also: [] }));

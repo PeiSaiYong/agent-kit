@@ -490,8 +490,8 @@ async function browserChecks(target, proj, opts, gateDir) {
   {
     const prof = freshProfile('consistency'), out = path.join(gateDir, 'consistency'), t = Date.now();
     try { fs.rmSync(path.join(out, 'rendered.html'), { force: true }); } catch { /* none */ }
-    const argv = [target, '--quick', '--no-sweep', '--widths', widths, '--json', '--profile', prof, '--out', out, ...root,
-      ...(QUICK ? ['--no-tiles'] : []),
+    const argv = [target, '--quick', '--widths', widths, '--json', '--profile', prof, '--out', out, ...root,
+      ...(QUICK ? ['--no-sweep', '--no-tiles'] : []),
       ...(opts.kind ? ['--page', opts.kind] : []), ...(opts.category ? ['--category', opts.category] : []), ...(opts.primary ? ['--primary', opts.primary] : [])];
     const r = await run(path.join(here, 'consistency.mjs'), argv, proj, 420000, [prof]);
     rmProfile(prof); res.seconds.consistency = Math.round((Date.now() - t) / 1000);

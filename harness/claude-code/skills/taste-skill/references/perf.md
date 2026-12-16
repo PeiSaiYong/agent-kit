@@ -1,10 +1,10 @@
 # Performance budget
 
-Run `node scripts/perf.mjs <site/index.html>` (Node 22 or later) on every finished page. It loads the page in headless CPU Chrome at 1440 and 390 wide, waits until the effects near the viewport are mounted, scrolls to the bottom and prints PASS, WARN or FAIL. Fix every FAIL. `--json <file>` also writes the result to that file; `--runs N` sets the number of timing loads (default 3).
+Run `node scripts/perf.mjs <site/index.html>` (Node 22 or later) on the flagship finished page. It loads the page in headless CPU Chrome at 1440 and 390 wide, waits until the effects near the viewport are mounted, scrolls to the bottom and prints PASS, WARN or FAIL. Fix every FAIL. `--json <file>` also writes the result to that file; `--runs N` sets the number of timing loads (default 1 for fast verification; pass `--runs 3` when benchmarking timing spread).
 
 Reading the numbers:
 
-- **Timing is a median of 3 loads** with the spread printed (`runs 3, 33..161`). One load on a CPU is noise; a wide spread means the host was busy.
+- **Timing defaults to 1 load** (`--runs 3` prints the median and spread, e.g. `runs 3, 33..161`). One load on a CPU is noisy; a wide spread means the host was busy.
 - **Host load** is sampled before and after. Above 50% the check says so and caps timing at WARN: rerun when the machine is idle before believing a timing FAIL.
 - **FCP and LCP are CPU-rendered.** Compare pages with each other, never with field data.
 - **WebGL off is a proxy, not a verdict.** SwiftShader runs shaders on the CPU and would swamp the main thread, so long tasks and blocking time come from loads where every WebGL piece shows its still fallback. That is different work from the shader: shader compile and link on a real GPU is not measured, and the INFO line with WebGL on is for orientation only.
