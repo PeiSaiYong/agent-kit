@@ -3,7 +3,7 @@
   taste-skill gate.mjs - the finish gate: a build may not end while fixable FAILs remain.
 
     node <skill>/scripts/gate.mjs --start <page.html | http://localhost:5173/> [--root dist] [--kind <kind>]
-         [--category "<what is sold>"] [--primary "<main action>"] [--rounds 3] [--new]
+         [--category "<what is sold>"] [--primary "<main action>"] [--rounds 2] [--new]
         arm the gate for a build in this folder; on a build that is still open it only updates what is checked
         (page, url, root, kind, category, primary) and keeps its rounds; --new starts a new build anyway
     node <skill>/scripts/gate.mjs [page.html | url] [--root ..] [--kind ..] [--category ..] [--primary ..]
@@ -57,7 +57,7 @@
   hand counts the page's round). After a hook block, the next stop on the unchanged page is allowed once without a
   round (a question to the user: the block says "just stop again"); other stops on it block twice without a round
   (nothing was fixed), then each counts as one. A changed page starts that count again.
-  Below --rounds (3, set with --start): FAIL, fix and finish again. At the last round: OPEN, told once; every
+  Below --rounds (2, set with --start and shared with consistency.mjs via .taste-skill/rounds/): FAIL, fix and finish again. At the last round: OPEN, told once; every
   later stop is allowed and the open FAILs go in the report. PASS and OPEN rename build.json to build.done.json.
   The last line of a manual run is exactly one of:
     GATE: PASS | GATE: FAIL <n> (round <k> of <max>) | GATE: OPEN <n> (rounds used up) | GATE: QUICK <n> (...)
@@ -92,6 +92,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { clampRounds, maxRounds, resolveRoundContext, computeContentFp, beginGateRound, closePageRounds, readPageRound, clearGateToken, withDirLock } from './rounds.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 const here = path.dirname(SELF);
@@ -434,10 +435,10 @@ try{if(process.platform==='win32')cp.spawnSync('taskkill',['/pid',pid,'/T','/F']
 setTimeout(()=>{for(const d of dirs){try{fs.rmSync(d,{recursive:true,force:true});}catch{}}process.exit(0);},1500);};
 process.stdin.on('data',d=>{if(String(d).includes('ok'))ok=true;});process.stdin.on('end',fin);process.stdin.on('error',fin);process.stdin.resume();`;
 const left = () => BUDGET - (Date.now() - T0);
-function run(script, argv, cwd, limit, dirs) {
+function run(script, argv, cwd, limit, dirs, extraEnv = {}) {
   return new Promise(res => {
     const ms = Math.max(5000, Math.min(limit, left() - 10000));
-    const c = spawn(process.execPath, [script, ...argv], { cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
+    const c = spawn(process.execPath, [script, ...argv], { cwd, env: { ...process.env, ...extraEnv }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
     children.add(c);
     let wd = null;
     try { wd = spawn(process.execPath, ['-e', WATCHDOG, String(c.pid), ...dirs], { stdio: ['pipe', 'ignore', 'ignore'], detached: true, windowsHide: true }); wd.on('error', () => {}); wd.stdin.on('error', () => {}); wd.unref(); } catch { wd = null; }
@@ -481,19 +482,32 @@ const LAYOUT_FIX = {
 // two house rules the checker only WARNs (its own kit demos carry neither) and the gate holds: every hero enters
 // once on load, and every page deals a moment (SKILL.md house rules 5 and 8)
 const HELD = new Set(['hero-enter', 'moment-none']);
-async function browserChecks(target, proj, opts, gateDir) {
+async function browserChecks(target, proj, opts, gateDir, reuseConsistency = null, gateToken = '') {
   const res = { fails: [], warns: [], crashed: [], seconds: {} };
   // 390 always, the quick look too (the phone is where sections run into each other); the 320 pass (overflow, collide, tap-size) comes with it
   const widths = '1440,390', sizes = QUICK ? '1440x900' : '1440x900,390x844';
   const root = opts.root && !isUrl(target) ? ['--root', opts.root] : [];
-  // consistency.mjs, with what step 6 passes it
-  {
+  // consistency.mjs, reusing an identical same-fingerprint report (keeping all walked widths so tablet findings are preserved)
+  if (reuseConsistency && reuseConsistency.report) {
+    const out = path.join(gateDir, 'consistency');
+    fs.mkdirSync(out, { recursive: true });
+    if (reuseConsistency.outDir && fs.existsSync(path.join(reuseConsistency.outDir, 'rendered.html'))) {
+      try { fs.copyFileSync(path.join(reuseConsistency.outDir, 'rendered.html'), path.join(out, 'rendered.html')); } catch { /* best effort */ }
+    }
+    res.seconds.consistency = 0;
+    const rep = reuseConsistency.report;
+    const lists = [...rep.widths.map(w => w.findings.map(f => ({ ...f, width: w.width }))), ...(!QUICK && rep.sweep ? [rep.sweep.findings] : []), ...(rep.narrow ? [rep.narrow.findings] : [])];
+    for (const f of lists.flat()) {
+      const item = { check: f.check, where: (f.sel || '(the page)') + (f.text ? ` "${String(f.text).slice(0, 40)}"` : ''), msg: f.msg || '', fix: f.fix || '', widths: [f.width].filter(Boolean), from: 'consistency' };
+      (f.sev === 'FAIL' || HELD.has(f.check) ? res.fails : res.warns).push(item);
+    }
+  } else {
     const prof = freshProfile('consistency'), out = path.join(gateDir, 'consistency'), t = Date.now();
     try { fs.rmSync(path.join(out, 'rendered.html'), { force: true }); } catch { /* none */ }
     const argv = [target, '--quick', '--widths', widths, '--json', '--profile', prof, '--out', out, ...root,
       ...(QUICK ? ['--no-sweep', '--no-tiles'] : []),
       ...(opts.kind ? ['--page', opts.kind] : []), ...(opts.category ? ['--category', opts.category] : []), ...(opts.primary ? ['--primary', opts.primary] : [])];
-    const r = await run(path.join(here, 'consistency.mjs'), argv, proj, 420000, [prof]);
+    const r = await run(path.join(here, 'consistency.mjs'), argv, proj, 420000, [prof], gateToken ? { TASTE_GATE_TOKEN: gateToken } : {});
     rmProfile(prof); res.seconds.consistency = Math.round((Date.now() - t) / 1000);
     const rep = parseJson(r.out) || readJson(path.join(out, 'report.json'), null);
     if (r.timedOut) res.crashed.push('consistency.mjs timed out');
@@ -608,7 +622,7 @@ const dot = dotOf(projDir);
 const markerFile = path.join(dot, 'build.json'), stateFile = path.join(dot, 'gate.json'), ledgerFile = path.join(dot, 'gate-blocks.json');
 const waiverFile = path.join(dot, 'waivers.json'), gateDir = path.join(dot, 'gate');
 T.file = stateFile;
-const roundsArg = () => { const r = opt('rounds'); return typeof r === 'string' && /^\d+$/.test(r) ? Math.max(1, Math.min(10, Number(r))) : 3; };
+const roundsArg = () => { const r = opt('rounds'); return typeof r === 'string' && /^\d+$/.test(r) ? clampRounds(Number(r)) : maxRounds(); };
 const kindArg = () => { const k = (str('kind') || str('page') || '').toLowerCase(); return KINDS.test(k) ? k : null; };
 // what --start and a manual run may set on the marker; --rounds only on a new build
 function applyFlags(m) {
@@ -632,7 +646,7 @@ if (START) {
   if (!m.kind) { const p = findPage(projDir, m); if (p && p.file) { try { m.kind = kindOf(fs.readFileSync(p.file, 'utf8')) || null; } catch { /* unreadable */ } } }
   writeJson(markerFile, m);
   const what = m.url || m.page || '(the page, found when checked)';
-  if (keep) console.log(`gate: a build is already open here (round ${st && st.start === old.start ? st.round || 0 : 0} of ${old.rounds || 3}); now checking ${what}${m.root ? ` with --root ${m.root}` : ''}. Its rounds stay${opt('rounds') !== undefined ? ' (--rounds is set only for a new build: --new)' : ''}.`);
+  if (keep) console.log(`gate: a build is already open here (round ${st && st.start === old.start ? st.round || 0 : 0} of ${clampRounds(old.rounds)}); now checking ${what}${m.root ? ` with --root ${m.root}` : ''}. Its rounds stay${opt('rounds') !== undefined ? ' (--rounds is set only for a new build: --new)' : ''}.`);
   else console.log(`gate: build started for ${what}${m.kind ? ` (${m.kind})` : ''}, ${m.rounds} round${m.rounds > 1 ? 's' : ''}; finish with: ${GATE}`);
   process.exit(0);
 }
@@ -652,13 +666,38 @@ if (!marker || typeof marker !== 'object' || typeof marker.start !== 'string') {
 }
 if (!state || (state.start ?? null) !== marker.start) state = { start: marker.start, round: 0, idle: 0, errors: 0, status: 'active', history: [] };
 T.state = state;
-const MAX = Math.max(1, Math.min(10, Math.floor(Number(marker.rounds)) || 3));
+const MAX = clampRounds(marker.rounds);
 state.max = MAX;
-const save = () => { state.at = new Date().toISOString(); writeJson(stateFile, state); T.saved = true; };
+const save = () => withDirLock(dot, 'gate-json', () => {
+  const latest = readJson(stateFile, null);
+  if (latest && typeof latest === 'object' && !Array.isArray(latest) && latest.start === state.start && latest.pages && state.pages) {
+    state.pages = { ...latest.pages, ...state.pages };
+  }
+  state.at = new Date().toISOString();
+  writeJson(stateFile, state);
+  T.saved = true;
+});
+let runMarker = { ...marker };
 if (!HOOK && !QUICK) {
   if (opt('rounds') !== undefined) console.log('gate: --rounds is set when a build starts (--start --rounds N); ignored here');
-  // a page or flag named here is what the hook checks too
-  if (positional || str('root') || kindArg() || str('category') || str('primary')) { marker = applyFlags({ ...marker }); if (!recovered) { try { writeJson(markerFile, marker); } catch { /* read-only: this run only */ } } }
+  const keepPrimary = !!(marker.page || marker.url);
+  const subpageOverride = keepPrimary && positional && (() => {
+    const pCtx = resolveRoundContext({ target: marker.url || marker.page, cwd: projDir, root: marker.root || null, skillDir: SKILL, projDir });
+    const sCtx = resolveRoundContext({ target: positional, cwd: base, root: str('root') || marker.root || null, skillDir: SKILL, projDir });
+    return pCtx.pageKey !== sCtx.pageKey;
+  })();
+  if (positional || str('root') || kindArg() || str('category') || str('primary')) {
+    if (subpageOverride) {
+      // keep subpage CLI overrides (--root, --kind, --category, --primary) scoped to this run without mutating primary markerFile
+      runMarker = applyFlags({ ...marker });
+    } else {
+      marker = applyFlags({ ...marker });
+      runMarker = { ...marker };
+      if (!recovered) { try { writeJson(markerFile, marker); } catch { /* read-only: this run only */ } }
+    }
+  }
+} else if (!HOOK && QUICK && (positional || str('root') || kindArg() || str('category') || str('primary'))) {
+  runMarker = applyFlags({ ...marker });
 }
 state.marker = marker;
 // a hook stop before the gate's first run by hand in this build: never a round, and its blocks have a ledger of their own
@@ -674,6 +713,8 @@ if (has('done') && !HOOK) {
   Object.assign(state, { status: 'done', doneReason: why });
   state.history = [...(state.history || []), { at: new Date().toISOString(), mode: 'done', status: 'done', reason: why.slice(0, 160), round: state.round || 0 }].slice(-20);
   try { save(); } catch (e) { console.error(`gate: could not write ${stateFile}: ${e.message}`); process.exit(2); }
+  const doneP = findPage(projDir, marker);
+  if (doneP) closePageRounds(resolveRoundContext({ target: doneP.url || doneP.file, cwd: base, root: marker.root || null, skillDir: SKILL, projDir }), 'done');
   try { fs.renameSync(markerFile, path.join(dot, 'build.done.json')); } catch { try { fs.copyFileSync(markerFile, path.join(dot, 'build.done.json')); fs.rmSync(markerFile, { force: true }); } catch { /* gate.json's status ends it */ } }
   console.log(`gate: build closed at the user's word, after round ${state.round || 0} of ${MAX}${left ? `; ${left} FAIL${left > 1 ? 's were' : ' was'} open at the last run (in ${slash(path.relative(base, stateFile))})` : left === 0 ? '' : '; the gate never ran on it'}. Every later stop is allowed. Put this line, the user's words and any open FAILs in your report.`);
   console.log(`GATE: DONE (${why.replace(/\s+/g, ' ').slice(0, 100)})`); process.exit(0);
@@ -704,7 +745,8 @@ if (HOOK) {
 
 const print = HOOK ? () => {} : (...a) => console.log(...a);
 const HOW = `${GATE} --start <page.html> (a framework build: --start http://localhost:<port>/ with its dev server running, or --start dist/index.html --root dist after a build), then ${GATE}`;
-const P = findPage(projDir, marker);
+const P = findPage(projDir, runMarker);
+const preRoot = typeof runMarker.root === 'string' && runMarker.root ? path.resolve(projDir, runMarker.root) : null;
 let html = '', setup = null;
 if (!P) setup = `no page was found in ${projDir}`;
 else if (P.url && !isLocalUrl(P.url)) setup = `${P.url} is not local: ${NOT_LOCAL}`;
@@ -712,9 +754,13 @@ else if (P.file) {
   try { html = fs.readFileSync(P.file, 'utf8'); } catch { html = ''; }
   const rp = slash(path.relative(projDir, P.file));
   const srcs = [...html.matchAll(/<script\b[^>]*\bsrc\s*=\s*["']?([^"'\s>]+)/gi)].map(m => m[1]);
-  if (srcs.some(s => /\.(jsx|tsx|ts|vue|svelte)([?#]|$)|^\/?src\//i.test(s))) setup = `${rp} is a framework's source shell (its sections exist only once it is served or built)`;
+  if (preRoot) {
+    const relToRoot = path.relative(preRoot, P.file);
+    if (relToRoot.split(path.sep)[0] === '..' || path.isAbsolute(relToRoot)) setup = `${rp} is not inside --root ${slash(path.relative(projDir, preRoot)) || preRoot}`;
+  }
+  if (!setup && srcs.some(s => /\.(jsx|tsx|ts|vue|svelte)([?#]|$)|^\/?src\//i.test(s))) setup = `${rp} is a framework's source shell (its sections exist only once it is served or built)`;
   // an agent that stops on a question before the page has sections
-  else if (HOOK && !/<main\b|<section\b/i.test(html) && !/<script\b[^>]*type\s*=\s*["']?module|<div\b[^>]*\bid\s*=\s*["']?(root|app|__next|svelte)\b/i.test(html)) setup = `${rp} has no <main> or <section> yet`;
+  else if (!setup && HOOK && !/<main\b|<section\b/i.test(html) && !/<script\b[^>]*type\s*=\s*["']?module|<div\b[^>]*\bid\s*=\s*["']?(root|app|__next|svelte)\b/i.test(html)) setup = `${rp} has no <main> or <section> yet`;
 }
 if (setup) {
   if (HOOK) {
@@ -729,52 +775,96 @@ if (setup) {
 
 const target = P.url || P.file;
 const relPage = P.url || slash(path.relative(projDir, P.file));
-const root = typeof marker.root === 'string' && marker.root ? path.resolve(projDir, marker.root) : null;
-const kind = (html && kindOf(html)) || (KINDS.test(marker.kind || '') ? marker.kind : '') || '';
-const opts = { kind, root, category: typeof marker.category === 'string' ? marker.category : '', primary: typeof marker.primary === 'string' ? marker.primary : '' };
+const root = preRoot;
+const kind = (html && kindOf(html)) || (KINDS.test(runMarker.kind || '') ? runMarker.kind : '') || '';
+const opts = { kind, root, category: typeof runMarker.category === 'string' ? runMarker.category : '', primary: typeof runMarker.primary === 'string' ? runMarker.primary : '' };
+const roundCtx = resolveRoundContext({ target, cwd: base, root: opts.root, skillDir: SKILL, projDir });
+const contentFp = await computeContentFp(roundCtx, opts.root);
+const isPrimaryTarget = !(marker.page || marker.url) || resolveRoundContext({ target: marker.url || marker.page, cwd: projDir, root: marker.root ? path.resolve(projDir, marker.root) : null, skillDir: SKILL, projDir }).pageKey === roundCtx.pageKey;
+const pageGateSlug = String(roundCtx.pageKey).replace(/^url:\/\//, '').replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'page';
+const pageGateDir = isPrimaryTarget ? gateDir : path.join(dot, `gate-${pageGateSlug}-${crypto.createHash('sha1').update(roundCtx.pageKey).digest('hex').slice(0, 6)}`);
+if (!state.pages || typeof state.pages !== 'object' || Array.isArray(state.pages)) state.pages = {};
+const ps = state.pages[roundCtx.pageKey] || (state.pages[roundCtx.pageKey] = { round: 0, idle: 0, errors: 0, status: 'active' });
+
 const walked = P.file ? walk(P.file, root || path.dirname(P.file)) : [];
-const files = [...new Set([...walked, ...(P.url || fs.existsSync(path.join(projDir, 'package.json')) ? sourceFiles(projDir) : [])])];
-// the page, what it loads and what the checks are told; waivers are applied after the checks, so a new waiver needs no new run
+const files = [...new Set([...walked, ...(P.url ? sourceFiles(projDir) : [])])];
+// the page, what it loads, live URL response fingerprint, and what the checks are told; waivers apply after checks
 const fp = crypto.createHash('sha1');
-fp.update(JSON.stringify({ target, opts }));
+fp.update(JSON.stringify({ target, opts, contentFp }));
 for (const f of files) {
   try { const st = fs.statSync(f); fp.update(f + '\0' + (/\.(html?|m?js|css|jsx|tsx?|vue|svelte|astro)$/i.test(f) && st.size < 2e6 ? fs.readFileSync(f) : `${st.size}:${st.mtimeMs}`)); } catch { /* gone */ }
 }
-const FP = fp.digest('hex').slice(0, 16) + (QUICK ? '-quick' : '');
+const FP_BASE = fp.digest('hex').slice(0, 16);
+const FP = FP_BASE + (QUICK ? '-quick' : '');
 let waiverText = ''; try { waiverText = fs.readFileSync(waiverFile, 'utf8'); } catch { /* none */ }
-const ROUND_KEY = FP + ':' + crypto.createHash('sha1').update(waiverText).digest('hex').slice(0, 8);
+const ROUND_KEY = FP_BASE + ':' + crypto.createHash('sha1').update(waiverText).digest('hex').slice(0, 8);
+
+const closePrimaryMarker = () => {
+  if (!isPrimaryTarget) return;
+  try { fs.renameSync(markerFile, path.join(dot, 'build.done.json')); } catch { try { fs.copyFileSync(markerFile, path.join(dot, 'build.done.json')); fs.rmSync(markerFile, { force: true }); } catch { /* ok */ } }
+};
+
+const existingRound = readPageRound(roundCtx);
+if (existingRound && existingRound.closed) {
+  Object.assign(ps, { status: 'open', openTold: true, round: MAX });
+  if (isPrimaryTarget) Object.assign(state, { status: 'open', openTold: true, round: MAX, max: MAX });
+  try { save(); } catch { /* best effort */ }
+  closePrimaryMarker();
+  if (HOOK) allow(`round cap ${MAX} of ${MAX} reached; stop allowed`, true);
+  const openLeft = Array.isArray(ps.open) ? ps.open.length : (existingRound.lastCounts?.FAIL ?? 0);
+  console.log(`ROUND CAP REACHED (${MAX} of ${MAX} for ${relPage}): verification is closed. Stop fixing, report any open findings, and deliver now.`);
+  console.log(`GATE: OPEN ${openLeft} (rounds used up)`); process.exit(0);
+}
+const gateRound = beginGateRound(roundCtx, contentFp, { early, quick: QUICK, opts });
+if (!gateRound.allowed) {
+  Object.assign(ps, { status: 'open', openTold: true, round: MAX });
+  if (isPrimaryTarget) Object.assign(state, { status: 'open', openTold: true, round: MAX, max: MAX });
+  try { save(); } catch { /* best effort */ }
+  closePrimaryMarker();
+  if (HOOK) allow(`round cap ${MAX} of ${MAX} reached; stop allowed`, true);
+  const openLeft = Array.isArray(ps.open) ? ps.open.length : (gateRound.entry?.lastCounts?.FAIL ?? 0);
+  console.log(`ROUND CAP REACHED (${MAX} of ${MAX} for ${relPage}): maximum ${MAX} check rounds reached. Stop fixing, report any open findings, and deliver now.`);
+  console.log(`GATE: OPEN ${openLeft} (rounds used up)`); process.exit(0);
+}
 
 const errorReason = what => `tasteskill gate: the checks could not run (${what}), so the page was not fully checked. Do not rerun them: put "GATE: ERROR (${what})" and what was not checked in your report, then finish.`;
 // the whole run has a budget: past it, our children die; the first time the agent is told to report it
 const guard = setTimeout(() => {
   for (const c of children) killTree(c);
-  state.errors = (state.errors || 0) + 1; state.note = 'the checks ran past 9.5 minutes';
+  ps.errors = (ps.errors || 0) + 1; ps.note = 'the checks ran past 9.5 minutes';
   // stored as this page's crashed result, so a stop on the same page counts it toward "crashed twice" and is not run again
-  state.fp = FP; state.found = { fails: [], warns: [], crashed: ['the checks ran past 9.5 minutes'], seconds: {} };
-  if (HOOK && !state.errorTold) { state.errorTold = true; block(errorReason('the checks ran past 9.5 minutes')); }
+  ps.fp = FP; ps.found = { fails: [], warns: [], crashed: ['the checks ran past 9.5 minutes'], seconds: {} };
+  if (isPrimaryTarget) Object.assign(state, { errors: ps.errors, note: ps.note, fp: ps.fp, found: ps.found });
+  if (HOOK && !ps.errorTold) { ps.errorTold = true; if (isPrimaryTarget) state.errorTold = true; block(errorReason('the checks ran past 9.5 minutes')); }
   try { save(); } catch { /* best effort */ }
   if (HOOK) allow('checks timed out; stop allowed');
   console.log('GATE: ERROR (the checks ran past 9.5 minutes)'); process.exit(2);
 }, BUDGET);
 
+const fpSlot = QUICK ? 'fpQuick' : 'fp', foundSlot = QUICK ? 'foundQuick' : 'found';
 let found, reused = false;
-if (state.fp === FP && state.found && Array.isArray(state.found.crashed) && !state.found.crashed.length) { found = state.found; reused = true; }
-else if (state.fp === FP && state.found && Array.isArray(state.found.crashed) && (state.errors >= 2 || (HOOK && state.errorTold))) {
+if (ps[fpSlot] === FP && ps[foundSlot] && Array.isArray(ps[foundSlot].crashed) && !ps[foundSlot].crashed.length) {
+  clearGateToken(roundCtx);
+  found = ps[foundSlot]; reused = true;
+} else if (ps[fpSlot] === FP && ps[foundSlot] && Array.isArray(ps[foundSlot].crashed) && (ps.errors >= 2 || (HOOK && ps.errorTold))) {
+  clearGateToken(roundCtx);
   // the checks crashed twice on this very page, or crashed on it and the agent was told to report it: do not spend
   // minutes on another try (a crashed run that found FAILs still lists them)
   clearTimeout(guard);
-  if (HOOK && state.errorTold && !(state.found.fails || []).length) allow('the checks crashed on this unchanged page and the agent was told; stop allowed');
-  found = state.found; reused = true;
+  if (HOOK && ps.errorTold && !(ps[foundSlot].fails || []).length) allow('the checks crashed on this unchanged page and the agent was told; stop allowed');
+  found = ps[foundSlot]; reused = true;
 } else {
-  print(`gate: checking ${relPage}${kind ? ` (${kind})` : ''}; this takes a few minutes on a CPU Chrome`);
+  print(`gate: checking ${relPage}${kind ? ` (${kind})` : ''} (round ${gateRound.round || 1} of ${MAX}); this takes a few minutes on a CPU Chrome`);
   try {
     const stat = staticChecks(P.file, html, projDir, files);
-    const b = await browserChecks(target, projDir, opts, gateDir);
-    const c = copyChecks(P, kind, html, path.join(gateDir, 'consistency', 'rendered.html'));
+    const b = await browserChecks(target, projDir, opts, pageGateDir, gateRound.reuseConsistency, gateRound.gateToken);
+    const c = copyChecks(P, kind, html, path.join(pageGateDir, 'consistency', 'rendered.html'));
     found = { fails: mergeFamilies(merge([...stat, ...b.fails, ...c.fails])), warns: merge([...b.warns, ...c.warns]), crashed: [...c.crashed, ...b.crashed], seconds: b.seconds };
   } catch (e) {
     for (const c of children) killTree(c);
     found = { fails: [], warns: [], crashed: ['the gate itself failed: ' + e.message], seconds: {} };
+  } finally {
+    clearGateToken(roundCtx);
   }
 }
 clearTimeout(guard);
@@ -784,8 +874,9 @@ const open = [...W.problems, ...W.open];
 const n = open.length;
 const crashed = found.crashed.length > 0;
 // only crashes in a row count toward "crashed twice": a fresh run that crashed counts, with or without FAILs found
-if (!crashed) state.errors = 0;
-else if (!reused) state.errors = (state.errors || 0) + 1;
+if (!crashed) ps.errors = 0;
+else if (!reused) ps.errors = (ps.errors || 0) + 1;
+if (isPrimaryTarget) state.errors = ps.errors;
 if (!HOOK && !QUICK) state.manual = true;   // the gate has been run by hand: hook stops count rounds from here
 
 // ---------------------------------------------------------------- the verdict
@@ -803,17 +894,22 @@ function printAll(head) {
   if (crashed) print(`  not checked: ${found.crashed.join('; ')}`);
 }
 const record = (status, extra = {}) => {
-  Object.assign(state, { status, fp: FP, page: relPage, found, open: open.map(({ hard, ...f }) => f), waived: W.waived, warnCount: found.warns.length, ...extra });
-  const entry = { at: new Date().toISOString(), mode: HOOK ? 'hook' : QUICK ? 'quick' : 'manual', ...(HOOK ? { host: HOOK } : {}), status, fails: n, round: state.round, reused, stopHookActive: !!input.stop_hook_active };
+  const payload = { status, [fpSlot]: FP, fp: FP, page: relPage, [foundSlot]: found, found, open: open.map(({ hard, ...f }) => f), waived: W.waived, warnCount: found.warns.length, ...extra };
+  Object.assign(ps, payload);
+  if (isPrimaryTarget) Object.assign(state, payload, { round: ps.round });
+  const entry = { at: new Date().toISOString(), page: relPage, mode: HOOK ? 'hook' : QUICK ? 'quick' : 'manual', ...(HOOK ? { host: HOOK } : {}), status, fails: n, round: ps.round, reused, stopHookActive: !!input.stop_hook_active };
   state.history = [...(state.history || []), entry].slice(-20);
   if (HOOK && !T.done) T.entry = entry;
   try { save(); return true; } catch (e) { process.stderr.write('gate: could not write gate.json: ' + e.message + '\n'); return false; }
 };
 
 if (QUICK) {
-  // a look between rounds: no round, never closes the build
-  printAll(`gate (quick look at 1440 and 390): ${n} FAIL${crashed ? ', some checks did not run' : ''}`);
-  if (!HOOK) { console.log(`GATE: QUICK ${n} (not a round; run without --quick to finish)`); process.exit(n ? 1 : 0); }
+  ps.round = Math.max(ps.round || 0, gateRound.round || 1);
+  ps.roundKey = ROUND_KEY;
+  ps.roundFree = false;
+  record('fail');
+  printAll(`gate (quick look at 1440 and 390, round ${ps.round} of ${MAX}): ${n} FAIL${crashed ? ', some checks did not run' : ''}`);
+  if (!HOOK) { console.log(`GATE: QUICK ${n} (round ${ps.round} of ${MAX}; run without --quick on this build to finish)`); process.exit(n ? 1 : 0); }
   allow('a --quick run never blocks');
 }
 
@@ -821,15 +917,17 @@ if (n === 0 && crashed) {
   // no FAIL found, but not everything ran: never a PASS; the agent is told once to report it
   const what = found.crashed.join('; ');
   if (!record('error', { note: what })) { if (HOOK) allow('could not record the run; stop allowed'); }
-  if (HOOK) { if (state.errorTold) allow('checks crashed (' + what + '); told once, stop allowed'); state.errorTold = true; block(errorReason(what)); }
+  if (HOOK) { if (ps.errorTold) allow('checks crashed (' + what + '); told once, stop allowed'); ps.errorTold = true; if (isPrimaryTarget) state.errorTold = true; block(errorReason(what)); }
   printAll('gate: no FAIL in what ran, but not everything ran');
   print('Do not rerun it: put the GATE line and what was not checked in your report, then finish.');
   console.log(`GATE: ERROR (${what})`); process.exit(2);
 }
 
 if (n === 0) {
+  ps.round = Math.max(ps.round || 0, gateRound.round || 1);
   record('pass');
-  try { fs.renameSync(markerFile, path.join(dot, 'build.done.json')); } catch { try { fs.copyFileSync(markerFile, path.join(dot, 'build.done.json')); fs.rmSync(markerFile, { force: true }); } catch { /* left armed */ } }
+  closePageRounds(roundCtx, 'pass', { FAIL: 0, WARN: found.warns.length });
+  closePrimaryMarker();
   if (HOOK) allow('GATE: PASS', true);
   printAll('gate: no open FAIL');
   console.log('GATE: PASS'); process.exit(0);
@@ -840,29 +938,30 @@ if (n === 0) {
 // not spend one): it lists the FAILs and blocks, and the first run by hand counts that page's round. After a hook block,
 // the next stop on the unchanged page is allowed once without a round (a question to the user: "just stop again");
 // other stops on it block twice without a round (nothing was fixed), then each counts as one; a change starts again
-const already = state.status === 'open';
+const already = ps.status === 'open';
 let idle = false;
 if (!already) {
-  if (state.roundKey !== ROUND_KEY) {
-    if (!early) state.round = (state.round || 0) + 1;
-    Object.assign(state, { roundKey: ROUND_KEY, roundFree: early, idle: 0, idleFree: false, blockKey: null });
+  if (ps.roundKey !== ROUND_KEY) {
+    if (!early) ps.round = (ps.round || 0) + 1;
+    Object.assign(ps, { roundKey: ROUND_KEY, roundFree: early, idle: 0, idleFree: false, blockKey: null });
   } else if (!HOOK) {
     // the round a hook stop before this first run by hand did not count
-    if (state.roundFree) Object.assign(state, { roundFree: false, round: (state.round || 0) + 1, idle: 0, idleFree: false, blockKey: null });
-  } else if (state.blockKey === ROUND_KEY && !state.idleFree) {
-    state.idleFree = true; record('fail'); allow('nothing changed since the last block; this stop is allowed once without a round (a question to the user)');
-  } else if ((state.idle || 0) < IDLE) { state.idle = (state.idle || 0) + 1; idle = true; }
-  else if (!early) state.round = (state.round || 0) + 1;
+    if (ps.roundFree) Object.assign(ps, { roundFree: false, round: (ps.round || 0) + 1, idle: 0, idleFree: false, blockKey: null });
+  } else if (ps.blockKey === ROUND_KEY && !ps.idleFree) {
+    ps.idleFree = true; record('fail'); allow('nothing changed since the last block; this stop is allowed once without a round (a question to the user)');
+  } else if ((ps.idle || 0) < IDLE) { ps.idle = (ps.idle || 0) + 1; idle = true; }
+  else if (!early) ps.round = (ps.round || 0) + 1;
+  if (!early && gateRound.round) ps.round = Math.max(ps.round || 0, gateRound.round);
 }
-const k = state.round || 1, last = already || (state.round || 0) >= MAX;
+const k = ps.round || 1, last = already || (ps.round || 0) >= MAX;
 const top = open.slice(0, TOP).map(f => '- ' + line(f)).join('\n') + (n > TOP ? `\n(${n - TOP} more in ${slash(path.relative(base, stateFile)) || stateFile}; crops in .taste-skill/gate/consistency)` : '');
 const notChecked = crashed ? ` (not checked: ${found.crashed.join('; ')})` : '';
 
 if (last && !idle) {
-  const told = !!state.openTold;
+  const told = !!ps.openTold;
   if (!record('open', { openTold: true })) { if (HOOK) allow('could not record the round; stop allowed'); }
-  // a used-up build is closed like a passed one, so a later deal or a build one folder down is not tied to it
-  try { fs.renameSync(markerFile, path.join(dot, 'build.done.json')); } catch { try { fs.copyFileSync(markerFile, path.join(dot, 'build.done.json')); fs.rmSync(markerFile, { force: true }); } catch { /* gate.json's status ends it */ } }
+  closePageRounds(roundCtx, 'open', { FAIL: n, WARN: found.warns.length });
+  closePrimaryMarker();
   if (HOOK) {
     if (told) allow('rounds used up, told before', true);
     block([`tasteskill gate: rounds used up (${MAX} of ${MAX}), ${n} FAIL${n > 1 ? 's' : ''} open${notChecked}:`, top, waivedText(), 'Rounds used up: stop fixing. Put "GATE: OPEN" and these open FAILs in your report (with any waivers and their reasons), then finish.'].filter(Boolean).join('\n'));
@@ -872,11 +971,11 @@ if (last && !idle) {
   console.log(`GATE: OPEN ${n} (rounds used up)`); process.exit(1);
 }
 
-if (HOOK) state.blockKey = ROUND_KEY;
+if (HOOK) ps.blockKey = ROUND_KEY;
 if (!record('fail')) { if (HOOK) allow('could not record the round; stop allowed'); }
 if (HOOK) {
   const fails = `${n} FAIL${n > 1 ? 's' : ''} remain${notChecked}`;
-  const left = IDLE - (state.idle || 0);
+  const left = IDLE - (ps.idle || 0);
   const head = early
     ? `tasteskill gate: ${idle ? 'nothing changed, and ' : ''}${fails} (not a round: the gate has not been run by hand in this build yet):`
     : idle
@@ -884,7 +983,7 @@ if (HOOK) {
       : `tasteskill gate, round ${k} of ${MAX}: ${fails}:`;
   const next = early ? `Fix them; when the page is finished, run ${GATE} by hand (that run is round 1 of ${MAX}).` : `Fix them, then finish again; round ${k} of ${MAX}.`;
   // true only while this page's one free stop is unused: the next stop on it is then allowed without a round
-  const ask = state.idleFree ? '' : 'If you are stopping to ask the user something, just stop again: that one stop is allowed and costs no round.';
+  const ask = ps.idleFree ? '' : 'If you are stopping to ask the user something, just stop again: that one stop is allowed and costs no round.';
   const done = `If the user told you to stop or to ship it as it is: ${GATE} --done "<what they said>".`;
   block([head, top, waivedText(), badWaivers(), rule, [next, ask, done].filter(Boolean).join(' ')].filter(Boolean).join('\n'));
 }

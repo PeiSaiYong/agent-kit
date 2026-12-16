@@ -285,6 +285,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, dirname, basename, extname, relative, sep, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
+import { resolveRoundContext, computeContentFp, beginConsistencyRound, finishConsistencyRound } from './rounds.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const argv = process.argv.slice(2);
@@ -4569,19 +4570,55 @@ function listenFree(srv, from, to) {
     next();
   });
 }
-let url = target, server = null, outDir, serveRoot = null;
-// the crops and report.json go to --out, else beside the page (a file) or to a temp folder (a URL): never into the
-// current directory
-const slug = (u) => String(u).replace(/^https?:\/\//i, '').replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'page';
-if (/^https?:\/\//i.test(target)) outDir = resolve(OUT || join(tmpdir(), 'taste-skill-consistency', slug(target)));
-else {
+let url = target, server = null, outDir, serveRoot = null, localFile = null, resolvedLocalRoot = null;
+// the crops and report.json go to --out, else the project's .taste-skill folder (a file) or a temp folder (a URL): never into
+// the current directory
+const slug = (u) => String(u).replace(/^https?:\/\//i, '').replace(/[^\w.-]+/i, '-').replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'page';
+if (!/^https?:\/\//i.test(target)) {
   let file = resolve(/^file:/i.test(target) ? fileURLToPath(target) : target); // (file:///home/x keeps its slash)
   if (existsSync(file) && statSync(file).isDirectory()) file = join(file, 'index.html');
   if (!existsSync(file)) { console.error('No such file: ' + file); process.exit(2); }
-  // serve from high enough that the page's ../ references resolve
+  // validate --root before allocating any check round so bad setup exits 2 without spending a round
   const ups = Math.max(0, ...[...readFileSync(file, 'utf8').matchAll(/(?:(?:src|href)\s*=\s*|\bfrom\s*|\bimport\s*\(?\s*|url\(\s*)["']?((?:\.\.\/)+)/g)].map((m) => m[1].length / 3));
   let root = dirname(file); for (let i = 0; i < ups; i++) root = dirname(root);
-  if (ROOT) { root = resolve(ROOT); const rel = relative(root, file); if (rel.split(sep)[0] === '..' || isAbsolute(rel)) { console.error(`The page is not inside --root ${root}: ${file}`); process.exit(2); } }
+  if (ROOT) {
+    root = resolve(ROOT);
+    const rel = relative(root, file);
+    if (rel.split(sep)[0] === '..' || isAbsolute(rel)) { console.error(`The page is not inside --root ${root}: ${file}`); process.exit(2); }
+  }
+  localFile = file;
+  resolvedLocalRoot = root;
+}
+const roundCtx = resolveRoundContext({ target, cwd: process.cwd(), root: ROOT, outDir: OUT, skillDir: join(dirname(fileURLToPath(import.meta.url)), '..') });
+if (/^https?:\/\//i.test(target)) outDir = resolve(OUT || join(tmpdir(), 'taste-skill-consistency', slug(target)));
+else {
+  const baseDot = roundCtx.dotDir && !roundCtx.skip ? roundCtx.dotDir : join(dirname(localFile), '.taste-skill');
+  const subName = (!roundCtx.skip && roundCtx.pageKey === 'index.html') || (roundCtx.skip && basename(localFile) === 'index.html')
+    ? 'consistency'
+    : 'consistency-' + slug(roundCtx.skip ? basename(localFile, extname(localFile)) : roundCtx.pageKey.replace(/\.html?$/i, ''));
+  outDir = resolve(OUT || join(baseDot, subName));
+}
+const roundFp = await computeContentFp(roundCtx, resolvedLocalRoot || (ROOT ? resolve(ROOT) : null));
+const roundGate = beginConsistencyRound(roundCtx, roundFp);
+if (!roundGate.allowed) {
+  let prev = null;
+  for (const p of [roundGate.entry?.lastReport, join(outDir, 'report.json')]) {
+    if (p && existsSync(p)) { try { prev = JSON.parse(readFileSync(p, 'utf8')); break; } catch { /* ignore */ } }
+  }
+  const capped = prev && typeof prev === 'object' && (!prev.pageKey || prev.pageKey === roundCtx.pageKey)
+    ? { ...prev, capped: true, capReason: roundGate.reason, round: roundGate.round, maxRounds: roundGate.max }
+    : { page: localFile || target, pageKey: roundCtx.pageKey, contentFp: roundFp, url: target, at: new Date().toISOString(), out: outDir, capped: true, capReason: roundGate.reason, round: roundGate.round, maxRounds: roundGate.max, widths: [], counts: roundGate.entry?.lastCounts || { FAIL: 0, WARN: 0 }, checks: {} };
+  if (asJson) console.log(JSON.stringify(capped, null, 1));
+  else if (roundGate.reason === 'unchanged') {
+    const nextNote = roundGate.round < roundGate.max ? `Batch all fixes before running round ${roundGate.round + 1} of ${roundGate.max}` : `All ${roundGate.max} of ${roundGate.max} check rounds are used`;
+    console.log(`consistency: page unchanged since round ${roundGate.round} of ${roundGate.max} (${roundCtx.pageKey}); skipping duplicate browser pass. ${nextNote}, or run gate.mjs to finish.`);
+  } else {
+    console.log(`ROUND CAP REACHED (${roundGate.round} of ${roundGate.max} for ${roundCtx.pageKey}): maximum ${roundGate.max} check rounds reached. Verification is closed - stop re-checking, report any open findings, and deliver the build now.`);
+  }
+  process.exit(0);
+}
+if (localFile) {
+  const file = localFile, root = resolvedLocalRoot;
   serveRoot = root;
   server = createServer((req, res) => {
     try {
@@ -4595,8 +4632,6 @@ else {
   // the default range is 5200-5299; a --port outside it gets that port and the next 9
   const port = await listenFree(server, PORT, PORT >= 5200 && PORT <= 5299 ? 5299 : PORT + 9);
   url = `http://127.0.0.1:${port}/${relative(root, file).split(sep).map(encodeURIComponent).join('/')}`;
-  // index.html keeps .taste-skill/consistency; about.html gets .taste-skill/consistency-about, so it never wipes index's crops
-  outDir = resolve(OUT || join(dirname(file), '.taste-skill', basename(file) === 'index.html' ? 'consistency' : 'consistency-' + slug(basename(file, extname(file)))));
 }
 mkdirSync(outDir, { recursive: true });
 for (const f of readdirSync(outDir)) if (/^(sweep-)?\d{3,4}-.+\.jpg$/.test(f)) unlinkSync(join(outDir, f));
@@ -4948,6 +4983,13 @@ function lib() {
     if (r.width < 1 || r.height < 1) return false;
     // inside a closed <details>, or a content-visibility: hidden box, it keeps a box but is not drawn
     if (el.checkVisibility && !el.checkVisibility()) return false;
+    if (el.parentElement && el.parentElement.classList.contains('mo-cr__strip') && el.closest('.mo-cr')) {
+      const col = el.parentElement.parentElement;
+      if (col && col.classList.contains('mo-cr__col')) {
+        const cr = col.getBoundingClientRect(), cy = (r.top + r.bottom) / 2;
+        if (cy < cr.top || cy > cr.bottom) return false;
+      }
+    }
     if (srOnly(el)) return false;
     return true;
   }
@@ -5509,14 +5551,16 @@ function lib() {
       if (!ls.length) continue;
       const tolY = Math.max(2, 0.18 * fs), tolX = Math.max(2, 0.4 * fs);
       const cl = clips(el);
+      const crCol = el.parentElement && el.parentElement.classList.contains('mo-cr__strip') && el.closest('.mo-cr') ? el.closest('.mo-cr__col') : null;
       let worst = null; let hidden = 0, visible = 0, hider = null;
       const note = (by, how, line, by_) => { if (!worst || by > worst.by) worst = { by: Math.round(by), how, line, by_ }; };
       for (const L of ls) {
         let gone = false;
         for (const k of cl) {
+          const skipVerticalCr = !!(crCol && k.a === crCol);
           const ix = Math.min(L.right, k.right) - Math.max(L.left, k.left), iy = Math.min(L.bottom, k.bottom) - Math.max(L.top, k.top);
-          if ((k.x && ix <= 1) || (k.y && iy <= 1)) { gone = true; hider = k.a; break; }
-          if (k.y && !k.sy) { const t = k.top - L.top, b = L.bottom - k.bottom; if (t > tolY) note(t, 'top', L, k.a); if (b > tolY) note(b, 'bottom', L, k.a); }
+          if ((k.x && ix <= 1) || (k.y && !skipVerticalCr && iy <= 1)) { gone = true; hider = k.a; break; }
+          if (k.y && !k.sy && !skipVerticalCr) { const t = k.top - L.top, b = L.bottom - k.bottom; if (t > tolY) note(t, 'top', L, k.a); if (b > tolY) note(b, 'bottom', L, k.a); }
           if (k.x && !k.sx) { const lf = k.left - L.left, rt = L.right - k.right; if (lf > tolX) note(lf, 'left', L, k.a); if (rt > tolX) note(rt, 'right', L, k.a); }
         }
         if (gone) { hidden++; continue; }
@@ -11418,16 +11462,16 @@ async function runSweep(cdp, helper, main) {
 }
 
 // ---------------------------------------------------------------- run
-const chrome = await launch();
-const report = { page: server ? resolve(target) : url, url, at: new Date().toISOString(), out: outDir, widths: [] };
+const report = { page: server ? resolve(localFile || target) : url, url, at: new Date().toISOString(), out: outDir, widths: [] };
 // --quick reads no scroll stepping and no reveal walk; what the walk itself sees is still told: an IntersectionObserver reveal
 // (scroll-reveal), a held section (pinned) and a CSS scroll timeline (scroll-linked)
 if (quick) report.notChecked = ['scroll-linked (stepping)', 'scroll-reveal (the reveal walk; IntersectionObserver reveals are read)', 'hover-spill', 'hidden-visual', 'loop-pause', 'forms', 'reduced-motion'];
 if (quick) report.notChecked = [...report.notChecked, `the dead-IntersectionObserver walk (hidden content is read with scripts off and under reduced motion)`, 'hover-move'];
 if (quick && noHidden) report.notChecked = [...report.notChecked, 'hidden-content (--no-hidden)'];
 for (const M of MODULES) if (modOff(M)) report.notChecked = [...(report.notChecked || []), ...M.checks.map((c) => `${c.id} (${MOD_FLAGS.get(M.id).skip ? '--no-' + M.id : '--quick'})`)];
-let code = 0, cdp = null;
+let code = 0, cdp = null, chrome = null;
 try {
+  chrome = await launch();
   cdp = await CDP.connect(chrome.ws);
   const helper = await Tab.open(cdp, { width: 400, height: 300 });
   await helper.eval(`(${helperLib.toString()})()`);
@@ -11504,7 +11548,7 @@ try {
   console.error('consistency: ' + e.message); code = 2;
 } finally {
   try { await cdp?.send('Browser.close', {}, undefined, 3000); } catch {}
-  await chrome.close();
+  if (chrome) await chrome.close();
   server?.close();
 }
 // widths that could not be walked: the page is not checked there (exit 2, said first and last)
@@ -11523,11 +11567,29 @@ for (const c of ORDER) {
   const skipped = (report.notChecked || []).some((n) => n.startsWith(c) || (c === 'scroll-linked' && /scroll-linked/.test(n)) || (c === 'scroll-reveal' && /scroll-reveal/.test(n)) || (/^(hover-spill|hidden-visual|loop-pause|forms|reduced-motion)$/.test(c) && n === c));
   report.checks[c] = mine.some((f) => f.sev === 'FAIL') ? 'FAIL' : mine.length ? 'WARN' : skipped || missed.length === WIDTHS.length ? 'not checked' : 'PASS';
 }
-writeFileSync(join(outDir, 'report.json'), JSON.stringify(report, null, 1));
+const reportPath = join(outDir, 'report.json');
+report.pageKey = roundCtx.pageKey;
+report.contentFp = roundFp;
+if (roundGate.tracked) {
+  report.round = roundGate.round;
+  report.maxRounds = roundGate.max;
+}
+writeFileSync(reportPath, JSON.stringify(report, null, 1));
+if (roundGate.tracked) {
+  const anySkipped = noGlFail || noReduced || noHidden || KNOWN || Boolean(AUDIENCE || PLACE || PRODUCTS) || [...MOD_FLAGS.entries()].some(([id, f]) => f.skip && id !== 'tiles');
+  finishConsistencyRound(roundCtx, {
+    tracked: roundGate.tracked,
+    crashedAll: missed.length === WIDTHS.length && WIDTHS.length > 0,
+    reportPath,
+    outDir,
+    counts: report.counts,
+    meta: { kind: (TYPE_FLAG || KIND || '').toLowerCase(), category: CATEGORY, primary: PRIMARY, root: ROOT ? resolve(ROOT) : '', fullModules: !anySkipped },
+  });
+}
 if (asJson) console.log(JSON.stringify(report, null, 1));
 else {
   const line = (x, at) => `  ${x.sev.padEnd(4)} ${x.check.padEnd(15)} ${at ? `[${at}] ` : ''}${x.sel}${x.text ? `  "${x.text.slice(0, 40)}"` : ''}\n       ${x.msg}${x.crop ? `  [${x.crop}]` : ''}\n       fix: ${x.fix}`;
-  console.log(`consistency  ${report.page}`);
+  console.log(`consistency  ${report.page}${roundGate.tracked ? `  (round ${roundGate.round} of ${roundGate.max})` : ''}`);
   if (missed.length) console.log(`NOT CHECKED at ${missed.join(', ')}px: the browser could not walk the page there (see the probe errors); run it again on a quieter machine`);
   if (quick) console.log(`--quick: not checked: ${report.notChecked.join(', ')}. Still told: IntersectionObserver reveals (scroll-reveal), held sections (pinned) and CSS scroll timelines (scroll-linked); faults inside held or [data-big-scene] sections are WARNs`);
   for (const w of report.widths) {
@@ -11552,5 +11614,9 @@ else {
   const cols = Object.entries(report.checks).map(([c, v]) => `${v === 'not checked' ? 'SKIP' : v.padEnd(4)} ${c}`);
   for (let i = 0; i < cols.length; i += 3) console.log('  ' + cols.slice(i, i + 3).map((x) => x.padEnd(28)).join(''));
   console.log(`\ntotal  ${fails} FAIL  ${warns} WARN${missed.length ? `  INCOMPLETE: not checked at ${missed.join(', ')}px` : ''}  (crops and report.json in ${outDir})`);
+  if (roundGate.tracked) {
+    const left = Math.max(0, roundGate.max - roundGate.round);
+    console.log(left > 0 ? `round ${roundGate.round} of ${roundGate.max}: ${left} check round remaining for ${roundCtx.pageKey} - batch all fixes together before re-checking` : `round ${roundGate.round} of ${roundGate.max}: final check round used for ${roundCtx.pageKey} (run gate.mjs on this build to close, or deliver now)`);
+  }
 }
 process.exit(code || (fails ? 1 : 0));

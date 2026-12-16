@@ -17,8 +17,8 @@ node <skill>/scripts/gate.mjs --start index.html --kind <kind> --category "<what
   The gate opens only a local page: a file, or a URL on `localhost`, `127.0.0.1`, `[::1]`, `*.localhost`
   or `*.test`.
 - `--start` on a build whose rounds are still open does not reset them: it only updates the page, URL,
-  root, kind, category and primary it checks. `--start --new` begins a new build. `--rounds N` (3 by
-  default) is set only when a build begins.
+  root, kind, category and primary it checks. `--start --new` begins a new build once the prior build's
+  cooldown ends. `--rounds N` (`2` by default, clamped to `2` maximum per page) is set only when a build begins.
 - `start.mjs deal` arms the folder as well when no build is open there; `css` and `brand` never do.
 
 ## What it does
@@ -81,15 +81,15 @@ node <skill>/scripts/gate.mjs --start index.html --kind <kind> --category "<what
   is waived hit by hit with the brief as the reason. A waived
   FAIL is printed as WAIVED: it goes in the report. kit-edited and checker-gaming cannot be waived. More
   than 5 waivers is itself a FAIL: "too many waivers: fix instead".
-- **Rounds** (`.taste-skill/gate.json`). A run whose page or waivers changed since the last round is a
-  round; a manual rerun of an unchanged page is not. A hook stop before the gate's first run by hand in
+- **Rounds** (`.taste-skill/gate.json` and `.taste-skill/rounds/`). `consistency.mjs` and `gate.mjs` share a strict 2-round maximum per page. A run whose page or waivers changed since the last round is a
+  round; calling `gate.mjs` immediately after `consistency.mjs` on an unchanged page reuses that round's report instead of spending a second round, and a duplicate direct `consistency.mjs` call on an unchanged page exits at once. A hook stop before the gate's first run by hand in
   the build is no round either: it lists the FAILs and blocks (its blocks are counted apart), and the
   first run by hand counts that page's round, so a question to the user mid-build costs nothing. After
   a hook block, the next finish on the unchanged page is allowed once without a round (a question to
   the user: the block says "just stop again"); other finishes on it block twice without a round
   ("nothing changed"), then each counts as one; a change starts that count again. Below the last
-  round: FAIL, fix, finish again. At the last round the gate says once "rounds used up": stop fixing,
-  put the open FAILs in the report, finish. Every later finish is allowed. A PASS, and the last
+  round: FAIL, fix, finish again. At round 2 of 2 the gate says once "rounds used up": stop fixing,
+  put the open FAILs in the report, finish. Any 3rd check attempt exits immediately with `ROUND CAP REACHED (2 of 2)` / `GATE: OPEN` without launching Chrome, and every later finish is allowed. A PASS, and the last
   round's OPEN, rename `build.json` to `build.done.json`, so a later deal starts a build of its own.
 - **When the user ends it.** Only when the user tells you to stop, or to ship the page as it is:
   `gate.mjs --done "<what they said>"` (12+ characters) closes the build with their words: status
@@ -116,7 +116,7 @@ Its last line is exactly one of:
 GATE: PASS
 GATE: FAIL <n> (round <k> of <max>)
 GATE: OPEN <n> (rounds used up)
-GATE: QUICK <n> (not a round; run without --quick to finish)
+GATE: QUICK <n> (round <k> of <max>; run without --quick on this build to finish)
 GATE: SETUP (...)
 GATE: ERROR (...)
 GATE: OFF (no build active)

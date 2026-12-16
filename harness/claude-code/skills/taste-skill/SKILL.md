@@ -1,7 +1,7 @@
 ---
 name: taste-skill
 description: >-
-  tasteskill 2.5.3, the anti-slop frontend skill. Builds professional company websites at the level
+  tasteskill 2.5.4, the anti-slop frontend skill. Builds professional company websites at the level
   of figma.com and x.ai: plain copy in a voice of its own, one system, one section per screen,
   equal edges, real photographs and real product UI (licensed stand-in photographs when the client
   has none; a product render only when the brief asks for 3D), a hero entrance and one or two dealt
@@ -19,7 +19,7 @@ hooks:
           timeout: 600
 ---
 
-# tasteskill 2.5.3
+# tasteskill 2.5.4
 
 Build the website a good company would ship: it says plainly what is sold, shows the real thing on
 every screen, and looks made for this client, not from a template and not like an art piece.
@@ -257,69 +257,59 @@ Read `copy.md`, `copy-voice.md`, `system.md`, `layout-v4.md` and `sections.md` i
    Forms). Credits: the one footer line from `photos.mjs credits`, once the markup uses the
    photographs (it reads the page). Copy the hero's tile from `shoot.mjs` beside the page as `share.jpg`.
 
-6. **Check and look (full coverage across every page and breakpoint).** Use only the skill's
-   scripts, each running headless Chrome with WebGL on the CPU and closed by its own PID; never a
-   windowed browser or a browser tool. Each serves a page file over http on `127.0.0.1` (never
-   `file://`), so no external server is needed; for a built page whose links start at the site root
-   (`/_astro/page.css`), pass `--root` with the build folder (`dist`). `--profile <dir>` is an
-   isolated Chrome profile folder in the OS temp folder or `.taste-skill/chrome-<name>` (never `../`).
+6. **Check and finish (flexible verification, capped at 2 rounds per page in code).** The kit
+   provides headless Chrome checkers (`consistency.mjs`, `assets/layout/check.mjs`, `perf.mjs`,
+   `shoot.mjs`, `copy-lint.mjs`, and `gate.mjs`), each serving local files over `127.0.0.1` (never
+   `file://`; pass `--root dist` when links resolve from a build root, and keep `--profile <dir>` in
+   the OS temp folder or `.taste-skill/chrome-<name>`, never `../`). You are also free to run your
+   own targeted DOM or interaction tests whenever a page has bespoke product UI or stateful controls.
 
-   - **Single-page or flagship/home page (`index.html`):** Run the full breakpoint pass (`1440`,
-     `1024`, `820`, `768`, `390` - the intermediate `1280,1152,896` hero sweep and the `320` narrow
-     overflow/tap pass run automatically, `check.mjs --shots` captures section frames across all 5
-     sizes, and full-page `shoot.mjs` stitches run at `1440` and `390`):
-
-     ```bash
-     node <skill>/scripts/consistency.mjs index.html --widths 1440,1024,820,768,390 --rhythm-widths 1440,820,768,390 --profile <dir-1> --page <kind> --category "<what is sold>" --primary "<main action>"
-     node <skill>/scripts/copy-lint.mjs <index.html or .taste-skill/consistency/rendered.html for SPA shells> --kind <kind>
-     node <skill>/assets/layout/check.mjs --url index.html --profile <dir-2> --sizes 1440x900,1024x768,820x1180,768x1024,390x844 --shots shots/layout
-     node <skill>/scripts/perf.mjs index.html --profile <dir-3>
-     node <skill>/scripts/shoot.mjs --url index.html --w 1440 --out shots/1440.png --profile <dir-4>
-     node <skill>/scripts/shoot.mjs --url index.html --w 390 --out shots/390.png --profile <dir-5>
-     ```
-
-     Add `shoot.mjs` at `1024` / `820` / `768` whenever inspecting a finding at that breakpoint.
-     Every `check.mjs` finding fails the page (no `--no-stress` on the flagship page). `copy-lint.mjs`
-     opens no browser and takes under a second (always pass `.taste-skill/consistency/rendered.html`
-     when `index.html` is a client-rendered shell without a populated `<h1>`).
-   - **Multi-page sites and multi-page reworks (`2+` routes):** Check **every** built or reworked
-     route - never drop sub-pages or tablet widths. Run the full flagship pass above on the primary /
-     home page (and on any sub-page that introduces its own bespoke interactive scene, WebGL canvas,
-     or form not present on the home page), and check **all remaining routes in batches of 2-3
-     parallel workers** (each worker with its own isolated `--profile`, `--out .taste-skill/sub-<slug>`,
-     and `--port <5210+n*20>`) across **desktop (`1440`), portrait tablet (`768`), and phone (`390` +
-     automatic `320` narrow pass)**. Run `consistency.mjs` before `copy-lint.mjs` so client-rendered /
-     SPA routes lint `.taste-skill/sub-<slug>/rendered.html`:
-
-     ```bash
-     node <skill>/scripts/consistency.mjs <subpage.html> --quick --widths 1440,768,390 --rhythm-widths 1440,768,390 --no-tiles --out .taste-skill/sub-<slug> --port <5210+n*20> --profile <own-dir-1> --page <sub-kind> --category "<what is sold>" --primary "<main action>"
-     node <skill>/scripts/copy-lint.mjs <subpage.html or .taste-skill/sub-<slug>/rendered.html> --kind <sub-kind>
-     node <skill>/assets/layout/check.mjs --url <subpage.html> --sizes 1440x900,768x1024,390x844 --profile <own-dir-2>
-     ```
-
-   - **Fix rounds:** Fix every FAIL (and every `copy-lint` WARN, or state why it stays) and read the
-     copy aloud (`copy-voice.md` section 6). Re-check the edited page(s) with
-     `consistency.mjs --quick --widths 1440,768,390 --rhythm-widths 1440,768,390 --no-tiles --page <kind> --category "<what is sold>" --primary "<main action>"`
-     and `check.mjs --sizes 1440x900,768x1024,390x844`, and re-shoot `1440` and `390` on changed
-     pages to inspect against the checklist. Then run the finish gate on the armed target (which
-     checks `1440`, `390`, `320`, the `1280,1152,1024,896,768` hero sweep, layout, and `copy-lint`):
+   - **Hard 2-round script cap (`.taste-skill/rounds/`):** `consistency.mjs` and `gate.mjs` share an
+     enforced **2-round maximum per page**. Calling `gate.mjs` right after `consistency.mjs` on an
+     unchanged page reuses that round's report instead of burning a second round; once 2 rounds have
+     run on a page, any 3rd check attempt exits immediately with `ROUND CAP REACHED (2 of 2)` /
+     `GATE: OPEN` so verification never loops endlessly. (`copy-lint.mjs` opens no browser, runs in
+     under a second, and costs no round.)
+   - **Round 1 (after building the complete page or routes):** Check every built or reworked page:
+     - Flagship / primary page (and any route with bespoke interactive scenes or forms):
+       ```bash
+       node <skill>/scripts/consistency.mjs index.html --widths 1440,1024,820,768,390 --rhythm-widths 1440,820,768,390 --profile <dir-1> --page <kind> --category "<what is sold>" --primary "<main action>"
+       node <skill>/scripts/copy-lint.mjs <index.html or .taste-skill/consistency/rendered.html for SPA shells> --kind <kind>
+       node <skill>/assets/layout/check.mjs --url index.html --profile <dir-2> --sizes 1440x900,1024x768,820x1180,768x1024,390x844 --shots shots/layout
+       node <skill>/scripts/perf.mjs index.html --profile <dir-3>
+       node <skill>/scripts/shoot.mjs --url index.html --w 1440 --out shots/1440.png --profile <dir-4>
+       node <skill>/scripts/shoot.mjs --url index.html --w 390 --out shots/390.png --profile <dir-5>
+       ```
+     - Additional routes on multi-page sites (`2+` routes): check every remaining built or reworked
+       route in batches of 2-3 parallel workers (each with its own `--profile`, `--out .taste-skill/sub-<slug>`,
+       and `--port <5210+n*20>`, and each having its own independent 2-round cap) across `1440,768,390`
+       (+ automatic `320` narrow pass):
+       ```bash
+       node <skill>/scripts/consistency.mjs <subpage.html> --quick --widths 1440,768,390 --rhythm-widths 1440,768,390 --no-tiles --out .taste-skill/sub-<slug> --port <5210+n*20> --profile <own-dir-1> --page <sub-kind> --category "<what is sold>" --primary "<main action>"
+       node <skill>/scripts/copy-lint.mjs <subpage.html or .taste-skill/sub-<slug>/rendered.html> --kind <sub-kind>
+       node <skill>/assets/layout/check.mjs --url <subpage.html> --sizes 1440x900,768x1024,390x844 --profile <own-dir-2>
+       ```
+   - **Round 2 (batch all fixes, then run the finish gate):** If Round 1 already had zero FAILs, run
+     `gate.mjs` directly on the unchanged page (it reuses Round 1's consistency report and closes
+     with `GATE: PASS`). Otherwise, batch **all** fixes from Round 1 together (and read the copy
+     aloud, `copy-voice.md` section 6), re-shoot `1440` / `390` on changed pages if needed, and run
+     the finish gate as Round 2:
 
      ```bash
      node <skill>/scripts/gate.mjs index.html
      ```
 
-   Fix what it lists and run it again until its last line is `GATE: PASS` or `GATE: OPEN`, three
-   rounds at most (in Claude Code it also runs when you finish; a stop before your first gate run is
-   no round, and to ask the user something after a block, just stop again). When the user tells you
-   to stop, or to ship the page as it is, run `gate.mjs --done "<what they said>"` (`GATE: DONE`)
-   and report the open FAILs.
-   `GATE: SETUP` (no page yet, a framework's source shell, a page that is not local): arm what a
-   browser can open (step 1) and run it again. `GATE: ERROR` (the checks could not run) or
-   `GATE: OFF`: put the line in the report and finish; do not rerun. Never edit
-   the kit's files or hide anything from the checker. A FAIL you judge false is waived in
-   `.taste-skill/waivers.json` with its reason, never fixed by gaming the check (`references/gate.md`);
-   a word from the client's own copy that copy-lint FAILs is waived hit by hit, the brief as the reason
-   (a word inside the client's name, as the logo or the title writes it, is not counted: one WARN).
+   At Round 2, `gate.mjs` closes the build with either `GATE: PASS` (zero open FAILs) or `GATE: OPEN`
+   (2 of 2 rounds used). Once `GATE: PASS`, `GATE: OPEN`, or `ROUND CAP REACHED` prints, stop fixing
+   and deliver the build with any remaining open findings listed in your report. When the user tells
+   you to stop early or ship as-is, run `gate.mjs --done "<what they said>"` (`GATE: DONE`) and
+   report open FAILs. `GATE: SETUP` (no page yet, a framework source shell, or a non-local URL): arm
+   what a browser can open (step 1) and run again. `GATE: ERROR` or `GATE: OFF`: put the line in the
+   report and finish; do not rerun. Never edit the kit's files or hide anything from the checker. A
+   FAIL you judge false is waived in `.taste-skill/waivers.json` with its reason, never fixed by
+   gaming the check (`references/gate.md`); a word from the client's own copy that copy-lint FAILs is
+   waived hit by hit, the brief as the reason (a word inside the client's name, as the logo or the
+   title writes it, is not counted: one WARN).
 
 7. **Report:** the `GATE:` line first, then every waiver with its reason and every open FAIL; the
    kind, the deal (palette and why it fits, pairing, hero, grounds, effect, moments, scene); the
