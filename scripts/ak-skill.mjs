@@ -2966,6 +2966,7 @@ function packageTasteCloudPlugin({ kitDir, homeDir, stageRoot, asJson }) {
   mkdirSync(path.join(pkgDir, ".codex-plugin"), { recursive: true });
   mkdirSync(path.join(pkgDir, "skills"), { recursive: true });
 
+  const releaseStamp = `${version}-${Date.now().toString(36)}-${process.pid}`;
   writeJsonPretty(path.join(pkgDir, ".codex-plugin", "plugin.json"), {
     name: "taste-skill",
     version,
@@ -2975,6 +2976,11 @@ function packageTasteCloudPlugin({ kitDir, homeDir, stageRoot, asJson }) {
       displayName: "Taste Skill",
       shortDescription: "Distinctive websites, portfolios and web dashboards.",
     },
+  });
+  writeJsonPretty(path.join(pkgDir, ".codex-plugin", "agent-kit-release.json"), {
+    target: "taste-skill",
+    upstreamVersion: version,
+    stamp: releaseStamp,
   });
 
   copyCustomSkillClean(tasteSrc, path.join(pkgDir, "skills", "taste-skill"), { sanitizeEmDash: false });
@@ -3011,6 +3017,7 @@ function packageTasteCloudPlugin({ kitDir, homeDir, stageRoot, asJson }) {
     target: "taste-skill",
     pluginId: TASTE_CLOUD_PLUGIN_ID,
     version,
+    releaseStamp,
     zipPath,
     zipBytes: statSync(zipPath).size,
     includesCopywriting,
@@ -3037,6 +3044,7 @@ function packageMySkillsCloudPlugin({ kitDir, stageRoot, asJson }) {
     }
   }
 
+  const releaseStamp = `${kitVersion}-${Date.now().toString(36)}-${process.pid}`;
   writeJsonPretty(path.join(pkgDir, ".codex-plugin", "plugin.json"), {
     name: "my-skills",
     version: kitVersion,
@@ -3046,6 +3054,11 @@ function packageMySkillsCloudPlugin({ kitDir, stageRoot, asJson }) {
       displayName: "My Skills",
       shortDescription: "Shared workflow and engineering skills from agent-kit",
     },
+  });
+  writeJsonPretty(path.join(pkgDir, ".codex-plugin", "agent-kit-release.json"), {
+    target: "my-skills",
+    upstreamVersion: kitVersion,
+    stamp: releaseStamp,
   });
 
   scanDirectoryForSecrets(pkgDir, asJson);
@@ -3060,6 +3073,7 @@ function packageMySkillsCloudPlugin({ kitDir, stageRoot, asJson }) {
     target: "my-skills",
     pluginId: MY_SKILLS_CLOUD_PLUGIN_ID,
     version: kitVersion,
+    releaseStamp,
     zipPath,
     zipBytes: statSync(zipPath).size,
     skillCount,
@@ -3083,10 +3097,13 @@ export function verifyCodexCloudPublishOutput(out, expectedVersion, targetLabel,
 }
 
 function publishCloudPluginViaCodex(pkg, kitDir, asJson) {
+  const expectedToken = pkg.releaseStamp || pkg.version;
   const prompt = [
-    `Use the plugin_creator MCP server to call update_plugin for plugin_id "${pkg.pluginId}" using file_path "${pkg.zipPath}".`,
-    `Then call get_plugin_files on "${pkg.pluginId}" reading ".codex-plugin/plugin.json" to verify its version equals "${pkg.version}".`,
-    `Only if both calls succeed and version "${pkg.version}" is confirmed live, print the exact token CLOUD_RELEASE_VERIFIED:<splugrel_id>:${pkg.version} on its own line.`,
+    `Use the plugin_creator MCP server to update plugin_id "${pkg.pluginId}" with archive "${pkg.zipPath}":`,
+    `1) Call get_plugin_files on "${pkg.pluginId}" to get its current release_id and file list; compute any live paths under "skills/" that are NOT present in "${pkg.zipPath}".`,
+    `2) Call update_plugin with plugin_id "${pkg.pluginId}", expected_release_id set to the current release_id, archive "${pkg.zipPath}", and delete_paths set to any retired paths (omit delete_paths if none).`,
+    `3) Call get_plugin_files on "${pkg.pluginId}" reading ".codex-plugin/agent-kit-release.json" to verify its "stamp" field equals "${expectedToken}".`,
+    `Only if update_plugin succeeded and stamp "${expectedToken}" is confirmed live, print the exact token CLOUD_RELEASE_VERIFIED:<new_splugrel_id>:${expectedToken} on its own line.`,
   ].join(" ");
   let out = "";
   try {
@@ -3104,7 +3121,7 @@ function publishCloudPluginViaCodex(pkg, kitDir, asJson) {
       asJson
     );
   }
-  const releaseId = verifyCodexCloudPublishOutput(out, pkg.version, pkg.target, pkg.pluginId, asJson);
+  const releaseId = verifyCodexCloudPublishOutput(out, expectedToken, pkg.target, pkg.pluginId, asJson);
   return {
     target: pkg.target,
     pluginId: pkg.pluginId,
