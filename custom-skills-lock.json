@@ -98,6 +98,25 @@
       "mode": "dir",
       "commit": "0a7dacd87a6785c8b842f3edf3110af2bccf256c",
       "updatedAt": "2026-12-15T08:41:35.394Z"
+    },
+    "taste-skill": {
+      "repoUrl": "https://github.com/Leonxlnx/taste-skill.git",
+      "subpath": "skills/taste-skill",
+      "mode": "dir",
+      "bundledLightweight": true,
+      "excludeTopDirs": [
+        "assets"
+      ],
+      "commit": "bada7b70eb0c0f0d59ebfeac5c3022d54646b0eb",
+      "updatedAt": "2026-12-18T05:51:31.267Z",
+      "upstreamVersion": "2.6.0"
+    },
+    "taste-copywriting": {
+      "repoUrl": "https://github.com/Leonxlnx/taste-skill.git",
+      "subpath": "skills/taste-copywriting",
+      "mode": "dir",
+      "commit": "bada7b70eb0c0f0d59ebfeac5c3022d54646b0eb",
+      "updatedAt": "2026-12-18T05:51:31.267Z"
     }
   }
 }

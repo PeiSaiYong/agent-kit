@@ -1048,7 +1048,37 @@ if [ -f "$HOME/.agents/skills/design-taste-frontend/assets/effects/fx.js" ] && \
   home_real=$(CDPATH='' cd "$HOME" 2>/dev/null && pwd -P || printf '%s' "$HOME")
   taste_dir="$HOME/.agents/skills/taste-skill"
   if [ -d "$taste_dir" ] && [ ! -L "$taste_dir" ] && [ -f "$taste_dir/.agent-kit-commit" ]; then
+    need_relink=0
     if [ ! -e "$taste_dir/assets" ]; then
+      need_relink=1
+    elif [ -L "$taste_dir/assets" ]; then
+      atarget=$(readlink "$taste_dir/assets" 2>/dev/null || true)
+      case "${atarget%/}" in
+        "$HOME/.cache/agent-kit/"*|"$home_real/.cache/agent-kit/"*)
+          dtf_current=0
+          if [ -f "$HOME/.agents/skills/design-taste-frontend/.agent-kit-commit" ] && [ -f "$KIT_DIR/external-skills.json" ]; then
+            if have node; then
+              dtf_current=$(node -e '
+                const fs = require("node:fs");
+                const want = (JSON.parse(fs.readFileSync(process.argv[1], "utf8")).skills?.["design-taste-frontend"]?.commit || "").trim().toLowerCase();
+                const got = fs.readFileSync(process.argv[2], "utf8").trim().toLowerCase();
+                process.stdout.write(want && got && want === got ? "1" : "0");
+              ' "$KIT_DIR/external-skills.json" "$HOME/.agents/skills/design-taste-frontend/.agent-kit-commit" 2>/dev/null || printf '0')
+            elif have python3; then
+              dtf_current=$(python3 - "$KIT_DIR/external-skills.json" "$HOME/.agents/skills/design-taste-frontend/.agent-kit-commit" <<'PY' 2>/dev/null || printf '0'
+import json, sys
+want = ((json.load(open(sys.argv[1])).get("skills") or {}).get("design-taste-frontend") or {}).get("commit", "").strip().lower()
+got = open(sys.argv[2]).read().strip().lower()
+sys.stdout.write("1" if want and got and want == got else "0")
+PY
+              )
+            fi
+          fi
+          [ "$dtf_current" = "1" ] && need_relink=1
+          ;;
+      esac
+    fi
+    if [ "$need_relink" -eq 1 ]; then
       if [ -L "$taste_dir/assets" ]; then
         atarget=$(readlink "$taste_dir/assets" 2>/dev/null || true)
         case "${atarget%/}" in

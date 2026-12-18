@@ -29,8 +29,50 @@ const DEFAULT_KIT_DIR = path.resolve(path.dirname(CLI_PATH), "..");
 const CLI_DESCRIPTION =
   "Install, audit, update, and remove shared agent skills from any GitHub or skill URL across all local and remote harnesses.";
 const MAX_BUNDLED_SKILL_BYTES = 4 * 1024 * 1024; // >4 MB routes to external-skills.json
+const MAX_LIGHTWEIGHT_BUNDLED_BYTES = 25 * 1024 * 1024; // lightweight code-only bundle cap (assets excluded)
 const TRUNCATE_LIMIT = 1000;
 const COMMIT_STAMP_FILE = ".agent-kit-commit";
+const TASTE_CLOUD_PLUGIN_ID = "plugins_6b214e1c70b481918f2a3ee1283ed096";
+const MY_SKILLS_CLOUD_PLUGIN_ID = "plugins_6b214e985ba48191a5824b117aa1cebc";
+const TASTE_CORE_26_ASSET_SUBPATHS = [
+  "paper",
+  "fan",
+  "fonts/figtree",
+  "fonts/familjen-grotesk",
+  "fonts/instrument-sans",
+  "fonts/public-sans",
+  "lettering",
+  "poster/anybody",
+];
+export const TASTE_CORE_26_REQUIRED_FILES = [
+  "fan/fan.js",
+  "paper/paper.css",
+  "paper/paper.js",
+  "fonts/familjen-grotesk/OFL.txt",
+  "fonts/familjen-grotesk/font.css",
+  "fonts/familjen-grotesk/latin.woff2",
+  "fonts/figtree/OFL.txt",
+  "fonts/figtree/font.css",
+  "fonts/figtree/latin.woff2",
+  "fonts/instrument-sans/OFL.txt",
+  "fonts/instrument-sans/font.css",
+  "fonts/instrument-sans/latin.woff2",
+  "fonts/public-sans/OFL.txt",
+  "fonts/public-sans/font.css",
+  "fonts/public-sans/latin.woff2",
+  "lettering/anton/OFL.txt",
+  "lettering/anton/latin.woff2",
+  "lettering/bricolage-grotesque/OFL.txt",
+  "lettering/bricolage-grotesque/latin.woff2",
+  "lettering/jost/OFL.txt",
+  "lettering/jost/latin.woff2",
+  "lettering/newsreader/OFL.txt",
+  "lettering/newsreader/latin.woff2",
+  "lettering/tenor-sans/OFL.txt",
+  "lettering/tenor-sans/latin.woff2",
+  "poster/anybody/OFL.txt",
+  "poster/anybody/latin.woff2",
+];
 
 const RESERVED_SKILL_NAMES = new Set(["synced"]);
 const ROOT_LEGAL_FILES = [
@@ -95,9 +137,23 @@ const SUBCOMMAND_SPECS = {
   },
   update: {
     summary: "Pull newer upstream versions for one or all tracked skills and sync mirrors/harnesses",
-    flags: ["--all", "--force", "--push", "--no-push", "--sync-repos"],
-    usage: "ak-skill update [<name> | --all] [--force] [--push] [--sync-repos]",
-    examples: ["ak-skill update --all --push --sync-repos", "ak-skill update langfuse --push"],
+    flags: ["--all", "--force", "--push", "--no-push", "--sync-repos", "--sync-cloud"],
+    usage: "ak-skill update [<name-or-url> | --all] [--force] [--push] [--sync-repos] [--sync-cloud]",
+    examples: [
+      "ak-skill update taste-skill --push --sync-cloud",
+      "ak-skill update --all --push --sync-repos",
+      "ak-skill update langfuse --push",
+    ],
+  },
+  "sync-cloud": {
+    summary: "Package and publish Personal Plugins (Taste Skill and/or My Skills) to OpenAI Codex Cloud",
+    flags: ["--all", "--dry-run"],
+    usage: "ak-skill sync-cloud [taste-skill | my-skills | --all] [--dry-run]",
+    examples: [
+      "ak-skill sync-cloud taste-skill",
+      "ak-skill sync-cloud --all",
+      "ak-skill sync-cloud taste-skill --dry-run",
+    ],
   },
   remove: {
     summary: "Delete one or more skills from agent-kit and all 5 local harness directories",
@@ -646,6 +702,7 @@ function isIgnoredSkillArtifact(entry) {
   return (
     entry === ".git" ||
     entry === ".DS_Store" ||
+    entry === ".taste-skill" ||
     entry === "node_modules" ||
     entry === "__pycache__" ||
     entry.endsWith(".pyc") ||
@@ -709,10 +766,10 @@ function dirSizeBytes(dirPath) {
   return total;
 }
 
-function copySafeSkillTree(srcDir, dstDir, allowedRootReal, asJson) {
+function copySafeSkillTree(srcDir, dstDir, allowedRootReal, asJson, excludeEntries = null) {
   mkdirSync(dstDir, { recursive: true });
   for (const entry of readdirSync(srcDir)) {
-    if (isIgnoredSkillArtifact(entry)) {
+    if (isIgnoredSkillArtifact(entry) || (excludeEntries && excludeEntries.has(entry))) {
       continue;
     }
     const srcPath = path.join(srcDir, entry);
@@ -740,13 +797,13 @@ function copySafeSkillTree(srcDir, dstDir, allowedRootReal, asJson) {
       }
       const targetStat = statSync(targetReal);
       if (targetStat.isDirectory()) {
-        copySafeSkillTree(targetReal, dstPath, allowedRootReal, asJson);
+        copySafeSkillTree(targetReal, dstPath, allowedRootReal, asJson, null);
       } else {
         cpSync(targetReal, dstPath);
         chmodSync(dstPath, targetStat.mode);
       }
     } else if (lst.isDirectory()) {
-      copySafeSkillTree(srcPath, dstPath, allowedRootReal, asJson);
+      copySafeSkillTree(srcPath, dstPath, allowedRootReal, asJson, null);
     } else if (lst.isFile()) {
       cpSync(srcPath, dstPath);
       chmodSync(dstPath, lst.mode);
@@ -893,12 +950,18 @@ function assertHarnessDestinationsSafe(name, kitDir, homeDir, asJson) {
   }
 }
 
-function maybeHydrateTasteAssetsInDir(skillDir, homeDir) {
+function maybeHydrateTasteAssetsInDir(
+  skillDir,
+  homeDir,
+  kitDir = DEFAULT_KIT_DIR,
+  expectedExtCommitOverride = null
+) {
   let homeReal = homeDir;
   try {
     homeReal = realpathSync(homeDir);
   } catch {}
-  const dtfAssets = path.join(homeDir, ".agents", "skills", "design-taste-frontend", "assets");
+  const dtfRoot = path.join(homeDir, ".agents", "skills", "design-taste-frontend");
+  const dtfAssets = path.join(dtfRoot, "assets");
   const sentinels = [
     path.join("effects", "fx.js"),
     path.join("effects", "pick.js"),
@@ -907,20 +970,36 @@ function maybeHydrateTasteAssetsInDir(skillDir, homeDir) {
     "starter.html",
   ];
   if (!sentinels.every((rel) => existsSync(path.join(dtfAssets, rel)))) return;
+  const expectedExtCommit =
+    expectedExtCommitOverride !== null
+      ? expectedExtCommitOverride
+      : readJsonIfExists(path.join(kitDir, "external-skills.json"), { skills: {} })?.skills?.[
+          "design-taste-frontend"
+        ]?.commit || "";
+  const actualExtStamp = readExternalCommitStamp(dtfRoot);
+  const dtfMatchesExpected = !expectedExtCommit
+    ? true
+    : Boolean(actualExtStamp && actualExtStamp.toLowerCase() === expectedExtCommit.toLowerCase());
+
   const targetAssets = path.join(skillDir, "assets");
-  if (existsSync(targetAssets)) return;
+  let lst = null;
   try {
-    const lst = lstatSync(targetAssets);
+    lst = lstatSync(targetAssets);
+  } catch {}
+  if (lst) {
     if (!lst.isSymbolicLink()) return;
     const prevTarget = readlinkSync(targetAssets).replace(/\/+$/, "");
-    const allowedDangling =
+    const cachePrefixA = `${path.join(homeDir, ".cache", "agent-kit")}${path.sep}`;
+    const cachePrefixB = `${path.join(homeReal, ".cache", "agent-kit")}${path.sep}`;
+    const isCacheTarget = prevTarget.startsWith(cachePrefixA) || prevTarget.startsWith(cachePrefixB);
+    if (existsSync(targetAssets) && (!isCacheTarget || !dtfMatchesExpected)) return;
+    const allowedReplace =
       prevTarget === dtfAssets ||
       prevTarget === path.join(homeReal, ".agents", "skills", "design-taste-frontend", "assets") ||
-      prevTarget.startsWith(`${path.join(homeDir, ".cache", "agent-kit")}${path.sep}`) ||
-      prevTarget.startsWith(`${path.join(homeReal, ".cache", "agent-kit")}${path.sep}`);
-    if (!allowedDangling) return;
+      isCacheTarget;
+    if (!allowedReplace) return;
     unlinkSync(targetAssets);
-  } catch {}
+  }
   symlinkSync(dtfAssets, targetAssets);
 }
 
@@ -990,7 +1069,7 @@ function linkSkillAcrossHarnesses(srcDir, name, kitDir, homeDir) {
       if (preservedAssetsTarget && !existsSync(path.join(tmpDst, "assets"))) {
         symlinkSync(preservedAssetsTarget, path.join(tmpDst, "assets"));
       } else if (name === "taste-skill") {
-        maybeHydrateTasteAssetsInDir(tmpDst, homeDir);
+        maybeHydrateTasteAssetsInDir(tmpDst, homeDir, kitDir);
       }
       rmSync(agentsDst, { recursive: true, force: true });
       renameSync(tmpDst, agentsDst);
@@ -1172,25 +1251,54 @@ function buildSkillScopedGitPaths(skillNames) {
   return [...rels];
 }
 
-function hasPendingManagedSkillPush(kitDir, targetSkillName = null) {
+function hasPendingManagedSkillPush(kitDir, targetSkillFilter = null) {
   const ahead = inspectAheadCommits(kitDir);
   if (!ahead.hasOriginMain || ahead.commits.length === 0) return false;
   if (!ahead.commits.every((c) => c.managed)) return false;
-  if (!targetSkillName) return true;
-  return ahead.commits.some(
-    (c) =>
-      c.subject.includes(targetSkillName) ||
-      c.files.some(
-        (f) =>
-          f.startsWith(`custom-skills/${targetSkillName}/`) ||
-          f.startsWith(`skills/${targetSkillName}/`) ||
-          f === "external-skills.json"
-      )
-  );
+  if (!targetSkillFilter) return true;
+  const names = (Array.isArray(targetSkillFilter) ? targetSkillFilter : [targetSkillFilter]).filter(Boolean);
+  if (names.length === 0) return true;
+  const nameSet = new Set(names);
+
+  const commitMatchesScopeOnly = (c) => {
+    const touchedSkills = new Set();
+    let touchesExternal = false;
+    for (const f of c.files) {
+      const m = f.match(/^(?:custom-skills|skills|harness\/claude-code\/skills)\/([^/]+)\//);
+      if (m) touchedSkills.add(m[1]);
+      if (f === "external-skills.json") touchesExternal = true;
+    }
+    if (touchedSkills.size > 0) {
+      return [...touchedSkills].every((s) => nameSet.has(s));
+    }
+    if (touchesExternal) {
+      return names.some((n) => c.subject.includes(n));
+    }
+    return names.some((n) => c.subject.includes(n));
+  };
+
+  return ahead.commits.every(commitMatchesScopeOnly);
+}
+
+function assertNoOutOfScopeAheadCommits(kitDir, targetSkillFilter, asJson) {
+  if (!targetSkillFilter) return;
+  const names = (Array.isArray(targetSkillFilter) ? targetSkillFilter : [targetSkillFilter]).filter(Boolean);
+  if (names.length === 0) return;
+  const ahead = inspectAheadCommits(kitDir);
+  if (!ahead.hasOriginMain || ahead.commits.length === 0) return;
+  if (!hasPendingManagedSkillPush(kitDir, names)) {
+    emitError(
+      `refusing scoped --push for (${names.join(", ")}) because main has unpushed commits touching other skills`,
+      "push or reset existing unpushed commits in ~/.agent-kit first, or run `ak-skill update --all --push`",
+      1,
+      asJson
+    );
+  }
 }
 
 function gitCommitAndPushScoped(kitDir, homeDir, scopedRelPaths, commitMsg, doPush, asJson, targetSkillName = null) {
   if (!doPush) return { pushed: false, commit: null };
+  assertNoOutOfScopeAheadCommits(kitDir, targetSkillName, asJson);
 
   const existingOrTracked = scopedRelPaths.filter((rel) => {
     if (existsSync(path.join(kitDir, rel))) return true;
@@ -1308,19 +1416,26 @@ function listRemoteRefs(repoUrl) {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
   });
-  const refs = [];
+  const byKey = new Map();
   for (const line of out.split("\n")) {
-    const m = line.match(/^([0-9a-f]{40})\s+refs\/(?:heads|tags)\/(.+)$/);
-    if (m && !m[2].endsWith("^{}")) {
-      refs.push({ sha: m[1], ref: m[2] });
+    const m = line.match(/^([0-9a-f]{40})\s+refs\/(heads|tags)\/(.+)$/);
+    if (!m) continue;
+    const kind = m[2] === "tags" ? "tag" : "branch";
+    const rawRef = m[3];
+    const peeled = rawRef.endsWith("^{}");
+    const cleanRef = peeled ? rawRef.slice(0, -3) : rawRef;
+    const key = `${kind}:${cleanRef}`;
+    if (peeled || !byKey.has(key)) {
+      byKey.set(key, { sha: m[1], ref: cleanRef, kind });
     }
   }
+  const refs = [...byKey.values()];
   refs.sort((a, b) => b.ref.length - a.ref.length);
   return refs;
 }
 
-function getRemoteRefSha(repoUrl, ref = "") {
-  if (ref && FULL_SHA_RE.test(ref)) {
+function getRemoteRefSha(repoUrl, ref = "", refKind = "") {
+  if (ref && !refKind && FULL_SHA_RE.test(ref)) {
     return ref.toLowerCase();
   }
   if (!ref) {
@@ -1332,9 +1447,9 @@ function getRemoteRefSha(repoUrl, ref = "") {
     return m ? m[1] : null;
   }
   const refs = listRemoteRefs(repoUrl);
-  const exact = refs.find((r) => r.ref === ref);
+  const exact = refs.find((r) => r.ref === ref && (!refKind || r.kind === refKind));
   if (exact) return exact.sha;
-  if (HEX_SHA_RE.test(ref)) return ref.toLowerCase();
+  if (!refKind && HEX_SHA_RE.test(ref)) return ref.toLowerCase();
   return null;
 }
 
@@ -1431,8 +1546,21 @@ export function parseSkillSourceUrl(rawInput, asJson = false) {
     const owner = segs[0];
     const repo = segs[1].replace(/\.git$/, "");
     const repoUrl = `https://github.com/${owner}/${repo}.git`;
-    if (segs.length === 2) {
+    if (segs.length === 2 || segs[2] === "releases") {
+      if (segs[2] === "releases" && segs[3] === "tag" && segs.length >= 5) {
+        return {
+          kind: "git",
+          repoUrl,
+          ref: segs.slice(4).join("/"),
+          refKind: "tag",
+          subpath: "",
+          impliedSkill: null,
+        };
+      }
       return { kind: "git", repoUrl, ref: null, subpath: "", impliedSkill: null };
+    }
+    if ((segs[2] === "commit" || segs[2] === "commits") && segs.length >= 4) {
+      return { kind: "git", repoUrl, ref: segs.slice(3).join("/"), subpath: "", impliedSkill: null };
     }
     if ((segs[2] === "tree" || segs[2] === "blob") && segs.length >= 4) {
       const { ref, subpath: rawSub } = splitRefAndSubpath(repoUrl, segs.slice(3));
@@ -1666,10 +1794,296 @@ function copyRootLegalNotices(checkoutDir, stageDir, checkoutReal) {
   }
 }
 
-function materializeCandidateToStaging(candidate, stagingRoot, checkoutDir, checkoutReal, asJson) {
+function buildHydrateAssetsMjs(pinnedCommit) {
+  return `#!/usr/bin/env node
+/**
+ * Hydrate taste-skill's binary assets/ pack on demand without committing heavy binaries to Git.
+ *
+ * Usage:
+ *   node scripts/hydrate-assets.mjs [--check] [--json] [--help]
+ *
+ * Resolution order:
+ *   1. Existing <skill>/assets (with all core sentinels at current commit) -> already hydrated (no-op)
+ *   2. Local ~/.agents/skills/design-taste-frontend/assets -> symlink in <10ms
+ *   3. Cached ~/.cache/agent-kit/taste-skill-assets-<sha12>/assets -> symlink in <10ms
+ *   4. Sparse-checkout pinned commit from https://github.com/Leonxlnx/taste-skill.git into cache -> symlink
+ */
+
+import { execFileSync } from "node:child_process";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+} from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const rawArgs = process.argv.slice(2);
+if (rawArgs.includes("--help") || rawArgs.includes("-h")) {
+  process.stdout.write(
+    "Usage: node scripts/hydrate-assets.mjs [--check] [--json]\\nHydrate taste-skill's assets/ pack on demand into ~/.cache/agent-kit or link ~/.agents/skills/design-taste-frontend/assets.\\n"
+  );
+  process.exit(0);
+}
+
+const REPO_URL = process.env.TASTE_SKILL_REPO_URL || "https://github.com/Leonxlnx/taste-skill.git";
+const PINNED_COMMIT = "${pinnedCommit}";
+const SUBPATH = "skills/taste-skill/assets";
+
+const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const SKILL_DIR = path.resolve(SCRIPT_DIR, "..");
+const TARGET_ASSETS = path.join(SKILL_DIR, "assets");
+const REQUIRED_SENTINELS = [
+  path.join("effects", "fx.js"),
+  path.join("effects", "pick.js"),
+  path.join("layout", "check.mjs"),
+  "system.css",
+  "starter.html",
+];
+
+const args = new Set(rawArgs);
+const checkOnly = args.has("--check");
+const asJson = args.has("--json");
+
+function emit(obj, exitCode = 0) {
+  if (asJson) {
+    process.stdout.write(\`\${JSON.stringify(obj, null, 2)}\\n\`);
+  } else {
+    const parts = [\`status: \${obj.status}\`, \`assets: \${obj.assets}\`];
+    if (obj.source) parts.push(\`source: \${obj.source}\`);
+    if (obj.error) parts.push(\`error: \${obj.error}\`);
+    process.stdout.write(\`\${parts.join(" | ")}\\n\`);
+  }
+  process.exit(exitCode);
+}
+
+function hasAllSentinels(dirPath) {
+  return REQUIRED_SENTINELS.every((rel) => existsSync(path.join(dirPath, rel)));
+}
+
+function hasFreshStampOrUnstamped(parentDir) {
+  const stampFile = path.join(parentDir, ".agent-kit-commit");
+  if (!existsSync(stampFile)) return true;
+  try {
+    const stamp = readFileSync(stampFile, "utf8").trim();
+    if (/^[0-9a-f]{40}$/i.test(stamp) && stamp.toLowerCase() !== PINNED_COMMIT.toLowerCase()) {
+      return false;
+    }
+  } catch {}
+  return true;
+}
+
+function isTargetCurrent() {
+  if (!hasAllSentinels(TARGET_ASSETS)) return false;
+  try {
+    const lst = lstatSync(TARGET_ASSETS);
+    if (lst.isSymbolicLink()) {
+      const target = readlinkSync(TARGET_ASSETS);
+      const cacheMatch = target.match(/taste-skill-assets-([0-9a-f]{12})/i);
+      if (cacheMatch && cacheMatch[1].toLowerCase() !== PINNED_COMMIT.slice(0, 12).toLowerCase()) {
+        return false;
+      }
+      const resolvedParent = path.dirname(path.resolve(path.dirname(TARGET_ASSETS), target));
+      if (!hasFreshStampOrUnstamped(resolvedParent)) return false;
+    }
+  } catch {}
+  return true;
+}
+
+function linkAssets(srcDir) {
+  let lst = null;
+  try {
+    lst = lstatSync(TARGET_ASSETS);
+  } catch {}
+  if (lst) {
+    if (lst.isSymbolicLink()) {
+      unlinkSync(TARGET_ASSETS);
+    } else if (
+      lst.isDirectory() &&
+      (readdirSync(TARGET_ASSETS).length === 0 || existsSync(path.join(TARGET_ASSETS, ".taste-core-2.6")))
+    ) {
+      rmSync(TARGET_ASSETS, { recursive: true, force: true });
+    } else {
+      return {
+        ok: false,
+        error: "non-empty assets/ directory exists with incomplete asset pack; remove or inspect it first",
+      };
+    }
+  }
+  symlinkSync(srcDir, TARGET_ASSETS);
+  return { ok: true };
+}
+
+if (isTargetCurrent()) {
+  emit({ status: "already_hydrated", assets: TARGET_ASSETS, source: "local" }, 0);
+}
+
+if (checkOnly) {
+  emit(
+    {
+      status: "missing",
+      assets: TARGET_ASSETS,
+      error: "Run \`node scripts/hydrate-assets.mjs\` to hydrate taste-skill assets",
+    },
+    1
+  );
+}
+
+const homeDir = os.homedir();
+const localExternal = path.join(homeDir, ".agents", "skills", "design-taste-frontend", "assets");
+if (hasAllSentinels(localExternal) && hasFreshStampOrUnstamped(path.dirname(localExternal))) {
+  const res = linkAssets(localExternal);
+  if (!res.ok) emit({ status: "error", assets: TARGET_ASSETS, error: res.error }, 1);
+  emit({ status: "hydrated", assets: TARGET_ASSETS, source: localExternal }, 0);
+}
+
+const cacheRoot = path.join(homeDir, ".cache", "agent-kit");
+const cacheSlot = path.join(cacheRoot, \`taste-skill-assets-\${PINNED_COMMIT.slice(0, 12)}\`);
+const cachedAssets = path.join(cacheSlot, "assets");
+if (hasAllSentinels(cachedAssets)) {
+  const res = linkAssets(cachedAssets);
+  if (!res.ok) emit({ status: "error", assets: TARGET_ASSETS, error: res.error }, 1);
+  emit({ status: "hydrated", assets: TARGET_ASSETS, source: cachedAssets }, 0);
+}
+
+mkdirSync(cacheRoot, { recursive: true });
+const tmpDir = mkdtempSync(path.join(cacheRoot, "taste-clone-"));
+let finalPayload = null;
+let finalExitCode = 1;
+try {
+  execFileSync(
+    "git",
+    ["clone", "--filter=blob:none", "--no-checkout", "--sparse", REPO_URL, tmpDir],
+    { stdio: ["ignore", "pipe", "pipe"] }
+  );
+  execFileSync("git", ["-C", tmpDir, "sparse-checkout", "set", SUBPATH], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  execFileSync("git", ["-C", tmpDir, "checkout", PINNED_COMMIT], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const clonedAssets = path.join(tmpDir, SUBPATH);
+  if (!hasAllSentinels(clonedAssets)) {
+    throw new Error(\`Cloned \${REPO_URL} @ \${PINNED_COMMIT} missing required asset files in \${SUBPATH}\`);
+  }
+  mkdirSync(cacheSlot, { recursive: true });
+  rmSync(cachedAssets, { recursive: true, force: true });
+  renameSync(clonedAssets, cachedAssets);
+  const res = linkAssets(cachedAssets);
+  if (!res.ok) {
+    finalPayload = { status: "error", assets: TARGET_ASSETS, error: res.error };
+    finalExitCode = 1;
+  } else {
+    finalPayload = {
+      status: "hydrated",
+      assets: TARGET_ASSETS,
+      source: \`\${REPO_URL}@\${PINNED_COMMIT.slice(0, 12)}\`,
+    };
+    finalExitCode = 0;
+  }
+} catch (err) {
+  finalPayload = {
+    status: "error",
+    assets: TARGET_ASSETS,
+    error: err?.stderr ? String(err.stderr).trim().split("\\n")[0] : String(err?.message || err),
+  };
+  finalExitCode = 1;
+} finally {
+  rmSync(tmpDir, { recursive: true, force: true });
+}
+emit(finalPayload, finalExitCode);
+`;
+}
+
+function detectUpstreamTasteVersion(checkoutDir, stageDir) {
+  try {
+    const codexManifest = path.join(checkoutDir, ".codex-plugin", "plugin.json");
+    if (existsSync(codexManifest)) {
+      const parsed = JSON.parse(readFileSync(codexManifest, "utf8"));
+      if (parsed && typeof parsed.version === "string" && /^\d+\.\d+\.\d+/.test(parsed.version)) {
+        return parsed.version.trim();
+      }
+    }
+  } catch {}
+  try {
+    const md = readFileSync(path.join(stageDir, "SKILL.md"), "utf8");
+    const m = md.match(/^#\s*Taste\s*Skill\s+(\d+\.\d+(?:\.\d+)?)/im) || md.match(/tasteskill\s+(\d+\.\d+(?:\.\d+)?)/i);
+    if (m) {
+      const parts = m[1].split(".");
+      while (parts.length < 3) parts.push("0");
+      return parts.slice(0, 3).join(".");
+    }
+  } catch {}
+  return "2.6.0";
+}
+
+function patchTasteSkillBundle(stageDir, commit, checkoutDir) {
+  rmSync(path.join(stageDir, "assets"), { recursive: true, force: true });
+  writeFileSync(path.join(stageDir, ".gitignore"), "/assets\n/.taste-skill\n", "utf8");
+
+  const scriptsDir = path.join(stageDir, "scripts");
+  mkdirSync(scriptsDir, { recursive: true });
+  const hydratePath = path.join(scriptsDir, "hydrate-assets.mjs");
+  writeFileSync(hydratePath, buildHydrateAssetsMjs(commit), "utf8");
+  chmodSync(hydratePath, 0o755);
+
+  const skillMdPath = path.join(stageDir, "SKILL.md");
+  if (existsSync(skillMdPath)) {
+    let md = readFileSync(skillMdPath, "utf8");
+    md = md.replace(/^(---\r?\n[\s\S]*?^name:\s*)["']?design-taste-frontend["']?(\s*$)/m, "$1taste-skill$2");
+    md = md.replace(
+      /\$\{HOME:\+"\$HOME\/\.claude\/skills\/design-taste-frontend\/scripts\/gate\.mjs" "\$HOME\/\.agents\/skills\/design-taste-frontend\/scripts\/gate\.mjs"\}/,
+      '${HOME:+"$HOME/.claude/skills/taste-skill/scripts/gate.mjs" "$HOME/.agents/skills/taste-skill/scripts/gate.mjs" "$HOME/.claude/skills/design-taste-frontend/scripts/gate.mjs" "$HOME/.agents/skills/design-taste-frontend/scripts/gate.mjs"}'
+    );
+    md = md.replace(
+      /\$\{CLAUDE_PROJECT_DIR:\+"\$CLAUDE_PROJECT_DIR\/\.claude\/skills\/design-taste-frontend\/scripts\/gate\.mjs" "\$CLAUDE_PROJECT_DIR\/\.agents\/skills\/design-taste-frontend\/scripts\/gate\.mjs"\}/,
+      '${CLAUDE_PROJECT_DIR:+"$CLAUDE_PROJECT_DIR/.claude/skills/taste-skill/scripts/gate.mjs" "$CLAUDE_PROJECT_DIR/.agents/skills/taste-skill/scripts/gate.mjs" "$CLAUDE_PROJECT_DIR/.claude/skills/design-taste-frontend/scripts/gate.mjs" "$CLAUDE_PROJECT_DIR/.agents/skills/design-taste-frontend/scripts/gate.mjs"}'
+    );
+    const hydrateNote =
+      'If `<skill>/assets/fonts` is missing in a fresh repo checkout, run `node "<skill>/scripts/hydrate-assets.mjs"` once first.';
+    if (!md.includes("hydrate-assets.mjs")) {
+      const fenceIdx = md.indexOf("```sh");
+      if (fenceIdx !== -1) {
+        md = `${md.slice(0, fenceIdx)}${hydrateNote}\n\n${md.slice(fenceIdx)}`;
+      } else {
+        md = `${md.trimEnd()}\n\n${hydrateNote}\n`;
+      }
+    }
+    writeFileSync(skillMdPath, md, "utf8");
+  }
+
+  const kitMdPath = path.join(stageDir, "references", "kit.md");
+  if (existsSync(kitMdPath)) {
+    let kitMd = readFileSync(kitMdPath, "utf8");
+    if (!kitMd.includes("hydrate-assets.mjs")) {
+      kitMd = kitMd.replace(
+        "0. **The stack.**",
+        '0. **The stack.** If `<skill>/assets/starter.html` is missing, run `node "<skill>/scripts/hydrate-assets.mjs"` once first.'
+      );
+      writeFileSync(kitMdPath, kitMd, "utf8");
+    }
+  }
+
+  return detectUpstreamTasteVersion(checkoutDir, stageDir);
+}
+
+function materializeCandidateToStaging(candidate, stagingRoot, checkoutDir, checkoutReal, asJson, options = {}) {
   const stageDir = path.join(stagingRoot, candidate.name);
   rmSync(stageDir, { recursive: true, force: true });
   mkdirSync(stageDir, { recursive: true });
+  const excludeSet =
+    Array.isArray(options.excludeTopDirs) && options.excludeTopDirs.length > 0
+      ? new Set(options.excludeTopDirs)
+      : null;
 
   if (candidate.mode === "assembled-file") {
     cpSync(candidate.skillFile, path.join(stageDir, "SKILL.md"));
@@ -1682,7 +2096,7 @@ function materializeCandidateToStaging(candidate, stagingRoot, checkoutDir, chec
       );
     }
   } else {
-    copySafeSkillTree(candidate.dir, stageDir, checkoutReal, asJson);
+    copySafeSkillTree(candidate.dir, stageDir, checkoutReal, asJson, excludeSet);
     if (!existsSync(path.join(stageDir, "SKILL.md")) && existsSync(path.join(stageDir, "skill.md"))) {
       const content = readFileSync(path.join(stageDir, "skill.md"), "utf8");
       rmSync(path.join(stageDir, "skill.md"), { force: true });
@@ -1692,6 +2106,9 @@ function materializeCandidateToStaging(candidate, stagingRoot, checkoutDir, chec
 
   copyRootLegalNotices(checkoutDir, stageDir, checkoutReal);
   patchLangfuseMetricsPaginationIfPresent(stageDir);
+  if (options.bundledLightweight && candidate.name === "taste-skill" && options.commit) {
+    patchTasteSkillBundle(stageDir, options.commit, checkoutDir);
+  }
   scanDirectoryForSecrets(stageDir, asJson);
   return stageDir;
 }
@@ -1715,10 +2132,40 @@ function cloneSourceRepo(parsed, tmpRoot, asJson) {
   }
 
   const ref = parsed.ref || null;
+  const refKind = parsed.refKind || "";
   let cloned = false;
 
+  // Explicit tag fetch when URL was /releases/tag/<tag> so identically named branches never shadow the tag
+  if (ref && refKind === "tag") {
+    try {
+      mkdirSync(checkoutDir, { recursive: true });
+      execFileSync("git", ["init", "-q", checkoutDir], { stdio: ["ignore", "pipe", "pipe"] });
+      execFileSync("git", ["-C", checkoutDir, "remote", "add", "origin", parsed.repoUrl], {
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      execFileSync(
+        "git",
+        ["-C", checkoutDir, "fetch", "--depth", "1", "origin", `refs/tags/${ref}:refs/tags/${ref}`],
+        { stdio: ["ignore", "pipe", "pipe"] }
+      );
+      execFileSync("git", ["-C", checkoutDir, "checkout", "-q", `refs/tags/${ref}`], {
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      cloned = true;
+    } catch (errTag) {
+      rmSync(checkoutDir, { recursive: true, force: true });
+      const msg = errTag?.stderr ? String(errTag.stderr).trim().split("\n")[0] : errTag.message;
+      emitError(
+        `failed to checkout tag "${ref}" from ${parsed.repoUrl}: ${msg}`,
+        "verify the release tag exists upstream",
+        1,
+        asJson
+      );
+    }
+  }
+
   // Branch/tag fast clone when ref is absent or not a raw commit SHA
-  if (!ref || !HEX_SHA_RE.test(ref)) {
+  if (!cloned && (!ref || !HEX_SHA_RE.test(ref))) {
     const cloneArgs = ["clone", "--depth", "1"];
     if (ref) cloneArgs.push("--branch", ref);
     cloneArgs.push(parsed.repoUrl, checkoutDir);
@@ -1835,7 +2282,8 @@ export function generateManageSkillsDoc() {
     '- `node "$HOME/.agent-kit/scripts/ak-skill.mjs"` - Show live installed custom and external skills in TOON format.',
     '- `node "$HOME/.agent-kit/scripts/ak-skill.mjs" add <url-or-owner/repo> [--skill <name>] [--name <install-name>] --push [--sync-repos]` - Install a new skill from any URL, link all 4 harnesses, bump plugin manifests, push to `PeiSaiYong/agent-kit`, and optionally sync registered Git repos.',
     '- `node "$HOME/.agent-kit/scripts/ak-skill.mjs" check [--skill <name>]` - Check all tracked skills against live upstream GitHub commits.',
-    '- `node "$HOME/.agent-kit/scripts/ak-skill.mjs" update [<name> | --all] [--force] --push [--sync-repos]` - Pull newer upstream skill releases and push to `PeiSaiYong/agent-kit`.',
+    '- `node "$HOME/.agent-kit/scripts/ak-skill.mjs" update [<name-or-url> | --all] [--force] --push [--sync-repos] [--sync-cloud]` - Pull newer upstream skill releases (automatically grouping sibling skills like `taste-skill` + `taste-copywriting` + `design-taste-frontend`), push to `PeiSaiYong/agent-kit`, and optionally publish updated Personal Plugins to OpenAI Codex Cloud.',
+    '- `node "$HOME/.agent-kit/scripts/ak-skill.mjs" sync-cloud [taste-skill | my-skills | --all] [--dry-run]` - Package and publish Personal Plugins (`Taste Skill` and/or `My Skills`) to OpenAI Codex Cloud.',
     '- `node "$HOME/.agent-kit/scripts/ak-skill.mjs" remove <name>... --push [--sync-repos]` - Delete outdated or unwanted skills from `agent-kit` and all 5 local harness directories.',
     '- `node "$HOME/.agent-kit/scripts/ak-skill.mjs" sync-repos [<repo-path>...] [--skills <csv>] [--dry-run]` - Unify `.agents/skills`, `.claude/skills -> ../.agents/skills`, and legacy `.agent/skills` across Git repos while preserving unmanaged repo-specific skills.',
     '- `node "$HOME/.agent-kit/scripts/ak-skill.mjs" view <name> [--full]` - Inspect one skill and its `SKILL.md`.',
@@ -1843,7 +2291,7 @@ export function generateManageSkillsDoc() {
     "## Rules",
     "",
     "- Pass `--push` by default so GitHub (`PeiSaiYong/agent-kit`) stays the single source of truth across every laptop and cloud container (use `--no-push` only in unauthenticated sandboxes or dry tests).",
-    "- Skills larger than 4 MB (like `design-taste-frontend`) are automatically registered in `external-skills.json` so `install.sh` sparse-clones them on every container without bloating git. `taste-skill` is bundled lightweight without its 34 MB `assets/` pack and hydrates assets on demand via `scripts/hydrate-assets.mjs`.",
+    "- Skills larger than 4 MB (like `design-taste-frontend`) are automatically registered in `external-skills.json` so `install.sh` sparse-clones them on every container without bloating git. `taste-skill` is bundled lightweight without its heavy `assets/` pack and hydrates assets on demand via `scripts/hydrate-assets.mjs`.",
     "- `sync-repos` tracks managed shared skills in `<canonical-skills-dir>/.agent-kit-managed.json` and never overwrites or deletes unmanaged repo-specific skills.",
     "- Always confirm with the user before running `remove` on existing skills unless they explicitly named the skills to delete.",
     "",
@@ -2445,16 +2893,318 @@ async function handleCheck(positionals, flags, kitDir, asJson) {
   writeOutput(out, asJson);
 }
 
+function normalizeGitRepoKey(url) {
+  return String(url || "")
+    .trim()
+    .replace(/\.git$/i, "")
+    .replace(/\/+$/, "")
+    .toLowerCase();
+}
+
+function resolveTasteAssetsForCloudPackage(tasteSrc, homeDir, stageRoot, asJson) {
+  const hasAllCoreFiles = (dir) =>
+    Boolean(dir) &&
+    existsSync(dir) &&
+    TASTE_CORE_26_REQUIRED_FILES.every((relFile) => existsSync(path.join(dir, relFile)));
+
+  const candidates = [
+    path.join(homeDir, ".agents", "skills", "design-taste-frontend", "assets"),
+    path.join(homeDir, ".agents", "skills", "taste-skill", "assets"),
+  ];
+  for (const c of candidates) {
+    if (!existsSync(c)) continue;
+    let resolved = c;
+    try {
+      resolved = realpathSync(c);
+    } catch {}
+    if (hasAllCoreFiles(resolved)) return resolved;
+  }
+
+  // Fallback on clean machines: run hydrate-assets.mjs inside a temporary copy to sparse-fetch pinned assets
+  const hydrateScript = path.join(tasteSrc, "scripts", "hydrate-assets.mjs");
+  if (existsSync(hydrateScript)) {
+    const hydrateTmp = path.join(stageRoot, "hydrate-tmp");
+    mkdirSync(path.join(hydrateTmp, "scripts"), { recursive: true });
+    cpSync(hydrateScript, path.join(hydrateTmp, "scripts", "hydrate-assets.mjs"));
+    try {
+      execFileSync(process.execPath, [path.join(hydrateTmp, "scripts", "hydrate-assets.mjs"), "--json"], {
+        env: { ...process.env, HOME: homeDir },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      const hydratedLink = path.join(hydrateTmp, "assets");
+      if (existsSync(hydratedLink)) {
+        const resolved = realpathSync(hydratedLink);
+        if (hasAllCoreFiles(resolved)) return resolved;
+      }
+    } catch {}
+  }
+
+  emitError(
+    `missing required Taste Skill 2.6 core asset files (${TASTE_CORE_26_ASSET_SUBPATHS.join(", ")})`,
+    "run `node ~/.agent-kit/custom-skills/taste-skill/scripts/hydrate-assets.mjs` or `ak-skill update taste-skill` with network access first",
+    1,
+    asJson
+  );
+}
+
+function packageTasteCloudPlugin({ kitDir, homeDir, stageRoot, asJson }) {
+  const tasteSrc = path.join(kitDir, "custom-skills", "taste-skill");
+  if (!existsSync(path.join(tasteSrc, "SKILL.md"))) {
+    emitError(
+      "custom-skills/taste-skill/SKILL.md not found",
+      "Run `ak-skill update taste-skill` first",
+      1,
+      asJson
+    );
+  }
+  const { customLockPath } = getLockPaths(kitDir);
+  const customLock = readJsonIfExists(customLockPath, { skills: {} });
+  const version =
+    customLock.skills?.["taste-skill"]?.upstreamVersion || detectUpstreamTasteVersion("", tasteSrc);
+
+  const pkgDir = path.join(stageRoot, "taste-plugin");
+  mkdirSync(path.join(pkgDir, ".codex-plugin"), { recursive: true });
+  mkdirSync(path.join(pkgDir, "skills"), { recursive: true });
+
+  writeJsonPretty(path.join(pkgDir, ".codex-plugin", "plugin.json"), {
+    name: "taste-skill",
+    version,
+    description: `Taste Skill ${version} helps agents design and review original websites, landing pages, portfolios and working web dashboards.`,
+    skills: "./skills",
+    interface: {
+      displayName: "Taste Skill",
+      shortDescription: "Distinctive websites, portfolios and web dashboards.",
+    },
+  });
+
+  copyCustomSkillClean(tasteSrc, path.join(pkgDir, "skills", "taste-skill"), { sanitizeEmDash: false });
+  const copywritingSrc = path.join(kitDir, "custom-skills", "taste-copywriting");
+  const includesCopywriting = existsSync(path.join(copywritingSrc, "SKILL.md"));
+  if (includesCopywriting) {
+    copyCustomSkillClean(copywritingSrc, path.join(pkgDir, "skills", "taste-copywriting"), {
+      sanitizeEmDash: false,
+    });
+  }
+
+  const assetsSource = resolveTasteAssetsForCloudPackage(tasteSrc, homeDir, stageRoot, asJson);
+  const dstAssets = path.join(pkgDir, "skills", "taste-skill", "assets");
+  let bundledCoreCount = 0;
+  for (const relSub of TASTE_CORE_26_ASSET_SUBPATHS) {
+    const srcSub = path.join(assetsSource, relSub);
+    const dstSub = path.join(dstAssets, relSub);
+    mkdirSync(path.dirname(dstSub), { recursive: true });
+    cpSync(srcSub, dstSub, { recursive: true });
+    bundledCoreCount++;
+  }
+  mkdirSync(dstAssets, { recursive: true });
+  writeFileSync(path.join(dstAssets, ".taste-core-2.6"), `${version}\n`, "utf8");
+
+  scanDirectoryForSecrets(pkgDir, asJson);
+
+  const zipPath = path.join(stageRoot, `taste-skill-${version}.zip`);
+  execFileSync("zip", ["-qr", zipPath, ".codex-plugin", "skills"], {
+    cwd: pkgDir,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+  return {
+    target: "taste-skill",
+    pluginId: TASTE_CLOUD_PLUGIN_ID,
+    version,
+    zipPath,
+    zipBytes: statSync(zipPath).size,
+    includesCopywriting,
+    coreAssetGroups: bundledCoreCount,
+  };
+}
+
+function packageMySkillsCloudPlugin({ kitDir, stageRoot, asJson }) {
+  const kitVersion = readJsonIfExists(path.join(kitDir, "plugin.json"), { version: "1.0.0" }).version;
+  const pkgDir = path.join(stageRoot, "my-skills-plugin");
+  mkdirSync(path.join(pkgDir, ".codex-plugin"), { recursive: true });
+  const skillsDst = path.join(pkgDir, "skills");
+  mkdirSync(skillsDst, { recursive: true });
+
+  const customRoot = path.join(kitDir, "custom-skills");
+  let skillCount = 0;
+  if (existsSync(customRoot)) {
+    for (const entry of readdirSync(customRoot).sort()) {
+      if (entry === "taste-skill" || entry === "taste-copywriting") continue;
+      const src = path.join(customRoot, entry);
+      if (!existsSync(path.join(src, "SKILL.md"))) continue;
+      copyCustomSkillClean(src, path.join(skillsDst, entry), { sanitizeEmDash: false });
+      skillCount++;
+    }
+  }
+
+  writeJsonPretty(path.join(pkgDir, ".codex-plugin", "plugin.json"), {
+    name: "my-skills",
+    version: kitVersion,
+    description: `Shared custom agent skills from PeiSaiYong/agent-kit (v${kitVersion}).`,
+    skills: "./skills",
+    interface: {
+      displayName: "My Skills",
+      shortDescription: "Shared workflow and engineering skills from agent-kit",
+    },
+  });
+
+  scanDirectoryForSecrets(pkgDir, asJson);
+
+  const zipPath = path.join(stageRoot, `my-skills-${kitVersion}.zip`);
+  execFileSync("zip", ["-qr", zipPath, ".codex-plugin", "skills"], {
+    cwd: pkgDir,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+  return {
+    target: "my-skills",
+    pluginId: MY_SKILLS_CLOUD_PLUGIN_ID,
+    version: kitVersion,
+    zipPath,
+    zipBytes: statSync(zipPath).size,
+    skillCount,
+  };
+}
+
+export function verifyCodexCloudPublishOutput(out, expectedVersion, targetLabel, pluginId, asJson) {
+  const escapedVersion = String(expectedVersion).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const markerRe = new RegExp(`^CLOUD_RELEASE_VERIFIED:(splugrel_[A-Za-z0-9]+):(${escapedVersion})\\r?$`, "m");
+  const verified = String(out || "").match(markerRe);
+  if (!verified) {
+    const preview = String(out || "").trim().split("\n").slice(-5).join(" ").slice(0, 240);
+    emitError(
+      `Codex Cloud publish for ${targetLabel} (${pluginId}) did not return verified release marker for v${expectedVersion}${preview ? `: ${preview}` : ""}`,
+      "check `codex` authentication and `plugin_creator` MCP permissions, then retry `ak-skill sync-cloud`",
+      1,
+      asJson
+    );
+  }
+  return verified[1];
+}
+
+function publishCloudPluginViaCodex(pkg, kitDir, asJson) {
+  const prompt = [
+    `Use the plugin_creator MCP server to call update_plugin for plugin_id "${pkg.pluginId}" using file_path "${pkg.zipPath}".`,
+    `Then call get_plugin_files on "${pkg.pluginId}" reading ".codex-plugin/plugin.json" to verify its version equals "${pkg.version}".`,
+    `Only if both calls succeed and version "${pkg.version}" is confirmed live, print the exact token CLOUD_RELEASE_VERIFIED:<splugrel_id>:${pkg.version} on its own line.`,
+  ].join(" ");
+  let out = "";
+  try {
+    out = execFileSync(
+      "codex",
+      ["exec", "-C", kitDir, "-c", 'model_reasoning_effort="low"', prompt],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 180000 }
+    );
+  } catch (err) {
+    const msg = err?.stderr ? String(err.stderr).trim().split("\n").slice(-5).join(" ") : err.message;
+    emitError(
+      `failed to publish ${pkg.target} (${pkg.pluginId}) to Codex Cloud: ${msg}`,
+      "ensure `codex` CLI is signed in with plugin_creator MCP enabled",
+      1,
+      asJson
+    );
+  }
+  const releaseId = verifyCodexCloudPublishOutput(out, pkg.version, pkg.target, pkg.pluginId, asJson);
+  return {
+    target: pkg.target,
+    pluginId: pkg.pluginId,
+    version: pkg.version,
+    zipBytes: pkg.zipBytes,
+    releaseId,
+  };
+}
+
+function selectCloudTargetsForSkills(skillNames, customLockSkills = {}, includeAll = false) {
+  if (includeAll) return ["taste-skill", "my-skills"];
+  const targets = [];
+  if (skillNames.some((n) => n === "taste-skill" || n === "taste-copywriting" || n === "design-taste-frontend")) {
+    targets.push("taste-skill");
+  }
+  if (
+    skillNames.some(
+      (n) =>
+        n !== "taste-skill" &&
+        n !== "taste-copywriting" &&
+        n !== "design-taste-frontend" &&
+        Boolean(customLockSkills && Object.hasOwn(customLockSkills, n))
+    )
+  ) {
+    targets.push("my-skills");
+  }
+  return targets;
+}
+
+function runCloudPluginSync({ targets, dryRun, kitDir, homeDir, asJson }) {
+  const stageRoot = mkdtempSync(path.join(os.tmpdir(), "ak-cloud-sync-"));
+  try {
+    const results = [];
+    for (const t of targets) {
+      const pkg =
+        t === "taste-skill"
+          ? packageTasteCloudPlugin({ kitDir, homeDir, stageRoot, asJson })
+          : packageMySkillsCloudPlugin({ kitDir, stageRoot, asJson });
+      if (dryRun) {
+        results.push({
+          target: pkg.target,
+          pluginId: pkg.pluginId,
+          version: pkg.version,
+          zipBytes: pkg.zipBytes,
+          ...(pkg.includesCopywriting !== undefined ? { includesCopywriting: pkg.includesCopywriting } : {}),
+          ...(pkg.coreAssetGroups !== undefined ? { coreAssetGroups: pkg.coreAssetGroups } : {}),
+          ...(pkg.skillCount !== undefined ? { skillCount: pkg.skillCount } : {}),
+          releaseId: "dry-run",
+        });
+      } else {
+        results.push(publishCloudPluginViaCodex(pkg, kitDir, asJson));
+      }
+    }
+    return results;
+  } finally {
+    rmSync(stageRoot, { recursive: true, force: true });
+  }
+}
+
+function handleSyncCloud(positionals, flags, kitDir, homeDir, asJson) {
+  const targetArg = positionals[0] || null;
+  if (positionals.length > 1 || (targetArg && flags.all)) {
+    emitError("specify either `taste-skill`, `my-skills`, or `--all`", SUBCOMMAND_SPECS["sync-cloud"].usage, 2, asJson);
+  }
+  let targets = ["taste-skill", "my-skills"];
+  if (!flags.all && targetArg) {
+    if (targetArg !== "taste-skill" && targetArg !== "my-skills") {
+      emitError(
+        `unknown cloud plugin target "${targetArg}"`,
+        "valid targets: `taste-skill`, `my-skills`, or `--all`",
+        2,
+        asJson
+      );
+    }
+    targets = [targetArg];
+  } else if (!flags.all && !targetArg) {
+    targets = ["taste-skill"];
+  }
+
+  const dryRun = Boolean(flags["dry-run"]);
+  const plugins = runCloudPluginSync({ targets, dryRun, kitDir, homeDir, asJson });
+  writeOutput(
+    {
+      action: dryRun ? "sync-cloud (dry-run)" : "synced-cloud",
+      plugins,
+    },
+    asJson
+  );
+}
+
 async function handleUpdate(positionals, flags, kitDir, homeDir, asJson) {
   if (flags.push && flags["no-push"]) {
     emitError("cannot combine --push and --no-push", SUBCOMMAND_SPECS.update.usage, 2, asJson);
   }
-  const targetName = positionals[0] || null;
-  if (positionals.length > 1 || (targetName && flags.all)) {
-    emitError("specify either a single `<name>` or `--all`", SUBCOMMAND_SPECS.update.usage, 2, asJson);
+  const targetArg = positionals[0] || null;
+  if (positionals.length > 1 || (targetArg && flags.all)) {
+    emitError("specify either a single `<name-or-url>` or `--all`", SUBCOMMAND_SPECS.update.usage, 2, asJson);
   }
-  if (!targetName && !flags.all) {
-    emitError("pass `<name>` or `--all` to `ak-skill update`", SUBCOMMAND_SPECS.update.usage, 2, asJson);
+  if (!targetArg && !flags.all) {
+    emitError("pass `<name-or-url>` or `--all` to `ak-skill update`", SUBCOMMAND_SPECS.update.usage, 2, asJson);
   }
 
   const doPush = Boolean(flags.push);
@@ -2465,25 +3215,61 @@ async function handleUpdate(positionals, flags, kitDir, homeDir, asJson) {
   const customLock = readJsonIfExists(customLockPath, { version: 1, skills: {} });
   const externalReg = readJsonIfExists(externalPath, { version: 1, skills: {} });
 
+  let targetName = targetArg;
+  let targetRepoKey = "";
+  let targetRefOverride = "";
+  let targetRefKind = "";
+  if (targetArg && (targetArg.includes("/") || targetArg.startsWith("https://"))) {
+    const parsedTarget = parseSkillSourceUrl(targetArg, asJson);
+    if (parsedTarget.kind === "raw-md") {
+      targetRepoKey = parsedTarget.url.toLowerCase();
+    } else if (parsedTarget.repoUrl) {
+      targetRepoKey = normalizeGitRepoKey(parsedTarget.repoUrl);
+      targetRefOverride = parsedTarget.ref || "";
+      targetRefKind = parsedTarget.refKind || "";
+    }
+    targetName = null;
+  } else if (targetName === "taste-skill" || targetName === "design-taste-frontend" || targetName === "taste-copywriting") {
+    // Keep all Leonxlnx/taste-skill sibling skills in lockstep whenever any member is updated
+    const memberMeta = customLock.skills?.[targetName] || externalReg.skills?.[targetName];
+    if (memberMeta?.repoUrl && /Leonxlnx\/taste-skill/i.test(memberMeta.repoUrl)) {
+      targetRepoKey = normalizeGitRepoKey(memberMeta.repoUrl);
+      targetName = null;
+    }
+  }
+
+  const matchesTarget = (name, meta) => {
+    if (flags.all) return true;
+    if (targetRepoKey) {
+      return normalizeGitRepoKey(meta.repoUrl) === targetRepoKey || String(meta.repoUrl || "").toLowerCase() === targetRepoKey;
+    }
+    return name === targetName;
+  };
+
   const workItems = [];
   for (const [name, meta] of Object.entries(customLock.skills ?? {})) {
     if (!meta.repoUrl) continue;
-    if (targetName && name !== targetName) continue;
+    if (!matchesTarget(name, meta)) continue;
     workItems.push({ name, storage: "custom", isRawMd: meta.kind === "raw-md", meta });
   }
   for (const [name, meta] of Object.entries(externalReg.skills ?? {})) {
     if (!meta.repoUrl) continue;
-    if (targetName && name !== targetName) continue;
+    if (!matchesTarget(name, meta)) continue;
     workItems.push({ name, storage: "external", isRawMd: meta.kind === "raw-md", meta });
   }
 
   if (workItems.length === 0) {
     emitError(
-      targetName ? `skill "${targetName}" has no tracked upstream repository` : "0 tracked upstream skills to update",
+      targetArg ? `skill "${targetArg}" has no tracked upstream repository` : "0 tracked upstream skills to update",
       "Run `ak-skill check` to see tracked skills",
       1,
       asJson
     );
+  }
+
+  const pendingPushScope = flags.all ? null : workItems.map((w) => w.name);
+  if (doPush) {
+    assertNoOutOfScopeAheadCommits(kitDir, pendingPushScope, asJson);
   }
 
   const skipped = [];
@@ -2493,6 +3279,18 @@ async function handleUpdate(positionals, flags, kitDir, homeDir, asJson) {
 
   try {
     // PHASE 1: Fetch, clone, validate, and stage EVERY update inside tmpRoot before touching live files
+    const isCustomLocalCurrent = (name) => {
+      const kitSkillDir = path.join(kitDir, "custom-skills", name);
+      if (!existsSync(path.join(kitSkillDir, "SKILL.md"))) return false;
+      const agentsSkillDir = path.join(homeDir, ".agents", "skills", name);
+      if (!existsSync(path.join(agentsSkillDir, "SKILL.md"))) return false;
+      const kitDigest = computeTreeDigest(kitSkillDir);
+      if (!kitDigest || computeTreeDigest(agentsSkillDir) !== kitDigest) return false;
+      const expectedStamp = `custom:${kitDigest.slice(0, 16)}`;
+      if (readExternalCommitStamp(agentsSkillDir) !== expectedStamp) return false;
+      return getHarnessDirs(homeDir).every((hDir) => existsSync(path.join(hDir, name, "SKILL.md")));
+    };
+
     for (const it of workItems.filter((w) => w.isRawMd)) {
       const prevCommit = it.meta.commit || "";
       let res;
@@ -2517,11 +3315,22 @@ async function handleUpdate(positionals, flags, kitDir, homeDir, asJson) {
       const curAlive = targetExternal
         ? existsSync(path.join(homeDir, ".agents", "skills", it.name, "SKILL.md")) &&
           readExternalCommitStamp(path.join(homeDir, ".agents", "skills", it.name)) === nextDigest
-        : existsSync(path.join(kitDir, "custom-skills", it.name, "SKILL.md"));
+        : isCustomLocalCurrent(it.name);
 
-      if (!force && prevCommit === nextDigest && curAlive && (targetExternal === (it.storage === "external"))) {
-        skipped.push(it.name);
-        continue;
+      if (!force && prevCommit === nextDigest && (targetExternal === (it.storage === "external"))) {
+        if (curAlive) {
+          skipped.push(it.name);
+          continue;
+        }
+        if (!targetExternal && existsSync(path.join(kitDir, "custom-skills", it.name, "SKILL.md"))) {
+          assertHarnessDestinationsSafe(it.name, kitDir, homeDir, asJson);
+          stagedUpdates.push({
+            type: "repair-local-custom",
+            name: it.name,
+            commit: nextDigest,
+          });
+          continue;
+        }
       }
       assertHarnessDestinationsSafe(it.name, kitDir, homeDir, asJson);
       stagedUpdates.push({
@@ -2537,9 +3346,11 @@ async function handleUpdate(positionals, flags, kitDir, homeDir, asJson) {
 
     const byRepoRef = new Map();
     for (const item of workItems.filter((w) => !w.isRawMd)) {
-      const key = `${item.meta.repoUrl}::${item.meta.ref || ""}`;
+      const effRef = targetRefOverride || item.meta.ref || "";
+      const effRefKind = targetRefOverride ? targetRefKind : "";
+      const key = `${item.meta.repoUrl}::${effRefKind}::${effRef}`;
       if (!byRepoRef.has(key)) byRepoRef.set(key, []);
-      byRepoRef.get(key).push(item);
+      byRepoRef.set(key, [...byRepoRef.get(key), { ...item, effectiveRef: effRef, effectiveRefKind: effRefKind }]);
     }
 
     const isExternalLocalCurrent = (it, expectedCommit) => {
@@ -2548,7 +3359,8 @@ async function handleUpdate(positionals, flags, kitDir, homeDir, asJson) {
         const dir = path.join(homeDir, ".agents", "skills", n);
         return (
           existsSync(path.join(dir, "SKILL.md")) &&
-          readExternalCommitStamp(dir) === expectedCommit
+          readExternalCommitStamp(dir) === expectedCommit &&
+          getHarnessDirs(homeDir).every((hDir) => existsSync(path.join(hDir, n, "SKILL.md")))
         );
       });
     };
@@ -2556,10 +3368,11 @@ async function handleUpdate(positionals, flags, kitDir, homeDir, asJson) {
     let idx = 0;
     for (const [, items] of byRepoRef.entries()) {
       const repoUrl = items[0].meta.repoUrl;
-      const ref = items[0].meta.ref || "";
+      const ref = items[0].effectiveRef || "";
+      const refKind = items[0].effectiveRefKind || "";
       let remoteHead;
       try {
-        remoteHead = getRemoteRefSha(repoUrl, ref);
+        remoteHead = getRemoteRefSha(repoUrl, ref, refKind);
       } catch (err) {
         const msg = err?.stderr ? String(err.stderr).trim().split("\n")[0] : err.message;
         emitError(
@@ -2578,40 +3391,50 @@ async function handleUpdate(positionals, flags, kitDir, homeDir, asJson) {
         );
       }
 
-      const needsClone = items.some((it) => {
-        if (force || !it.meta.commit || it.meta.commit !== remoteHead) return true;
-        if (it.storage === "external") return !isExternalLocalCurrent(it, remoteHead);
-        return !existsSync(path.join(kitDir, "custom-skills", it.name, "SKILL.md"));
-      });
+      const itemsNeedingClone = [];
+      for (const it of items) {
+        const prevCommit = it.meta.commit || "";
+        if (!force && prevCommit === remoteHead) {
+          if (it.storage === "external") {
+            if (isExternalLocalCurrent(it, remoteHead)) {
+              skipped.push(it.name);
+              continue;
+            }
+          } else {
+            if (isCustomLocalCurrent(it.name)) {
+              skipped.push(it.name);
+              continue;
+            }
+            if (existsSync(path.join(kitDir, "custom-skills", it.name, "SKILL.md"))) {
+              assertHarnessDestinationsSafe(it.name, kitDir, homeDir, asJson);
+              stagedUpdates.push({
+                type: "repair-local-custom",
+                name: it.name,
+                commit: remoteHead,
+              });
+              continue;
+            }
+          }
+        }
+        itemsNeedingClone.push(it);
+      }
 
-      if (!needsClone) {
-        for (const it of items) skipped.push(it.name);
+      if (itemsNeedingClone.length === 0) {
         continue;
       }
 
       const repoTmp = path.join(tmpRoot, `r-${idx++}`);
       mkdirSync(repoTmp, { recursive: true });
       const { checkoutDir, commit } = cloneSourceRepo(
-        { kind: "git", repoUrl, ref: ref || null },
+        { kind: "git", repoUrl, ref: ref || null, refKind },
         repoTmp,
         asJson
       );
       const checkoutReal = realpathSync(checkoutDir);
       const stagingRoot = path.join(repoTmp, "staging");
 
-      for (const it of items) {
+      for (const it of itemsNeedingClone) {
         const prevCommit = it.meta.commit || "";
-        const itemAlreadyCurrent =
-          !force &&
-          prevCommit === commit &&
-          (it.storage === "external"
-            ? isExternalLocalCurrent(it, commit)
-            : existsSync(path.join(kitDir, "custom-skills", it.name, "SKILL.md")));
-
-        if (itemAlreadyCurrent) {
-          skipped.push(it.name);
-          continue;
-        }
 
         if (it.storage === "external") {
           const namesToSync = [
@@ -2660,27 +3483,41 @@ async function handleUpdate(positionals, flags, kitDir, homeDir, asJson) {
               asJson
             );
           }
+          const isLightweight = Boolean(it.meta.bundledLightweight);
           const stageDir = materializeCandidateToStaging(
             cands[0],
             stagingRoot,
             checkoutDir,
             checkoutReal,
-            asJson
+            asJson,
+            {
+              excludeTopDirs: it.meta.excludeTopDirs,
+              bundledLightweight: isLightweight,
+              commit,
+            }
           );
           const bytes = dirSizeBytes(stageDir);
+          const upstreamVersion =
+            isLightweight && it.name === "taste-skill"
+              ? detectUpstreamTasteVersion(checkoutDir, stageDir)
+              : "";
           const treeHash =
             cands[0].mode === "dir"
               ? computeGitSubpathTreeHash(checkoutDir, it.meta.subpath || "")
               : "";
+          const targetExternal = isLightweight
+            ? bytes > MAX_LIGHTWEIGHT_BUNDLED_BYTES
+            : bytes > MAX_BUNDLED_SKILL_BYTES;
           stagedUpdates.push({
             type: "git-custom",
             name: it.name,
-            targetExternal: bytes > MAX_BUNDLED_SKILL_BYTES,
+            targetExternal,
             stageDir,
             repoUrl,
             ref,
             subpath: it.meta.subpath || "",
             mode: cands[0].mode,
+            upstreamVersion,
             treeHash,
             prevCommit,
             commit,
@@ -2695,7 +3532,16 @@ async function handleUpdate(positionals, flags, kitDir, homeDir, asJson) {
     let kitChanged = false;
 
     for (const op of stagedUpdates) {
-      if (op.type === "raw-md") {
+      if (op.type === "repair-local-custom") {
+        const dstDir = path.join(kitDir, "custom-skills", op.name);
+        linkSkillAcrossHarnesses(dstDir, op.name, kitDir, homeDir);
+        updated.push({
+          name: op.name,
+          kind: "custom",
+          from: op.commit ? op.commit.slice(0, 7) : "local",
+          to: op.commit ? op.commit.slice(0, 7) : "local",
+        });
+      } else if (op.type === "raw-md") {
         if (op.targetExternal) {
           const extDst = path.join(homeDir, ".agents", "skills", op.name);
           rmSync(extDst, { recursive: true, force: true });
@@ -2727,6 +3573,9 @@ async function handleUpdate(positionals, flags, kitDir, homeDir, asJson) {
           mirrorCustomSkill(kitDir, op.name);
           linkSkillAcrossHarnesses(dstDir, op.name, kitDir, homeDir);
           customLock.skills[op.name].commit = op.commit;
+          if (op.upstreamVersion) {
+            customLock.skills[op.name].upstreamVersion = op.upstreamVersion;
+          }
           customLock.skills[op.name].updatedAt = nowIso;
         }
         kitChanged = true;
@@ -2791,13 +3640,25 @@ async function handleUpdate(positionals, flags, kitDir, homeDir, asJson) {
           });
         } else {
           const dstDir = path.join(kitDir, "custom-skills", op.name);
-          rmSync(dstDir, { recursive: true, force: true });
-          mkdirSync(path.dirname(dstDir), { recursive: true });
-          cpSync(op.stageDir, dstDir, { recursive: true });
-          mirrorCustomSkill(kitDir, op.name);
+          const prevKitDigest = computeTreeDigest(dstDir);
+          const nextStageDigest = computeTreeDigest(op.stageDir);
+          const prevLockMeta = customLock.skills[op.name] || {};
+          const lockDiffers =
+            prevLockMeta.commit !== op.commit ||
+            (op.upstreamVersion && prevLockMeta.upstreamVersion !== op.upstreamVersion);
+          if (prevKitDigest !== nextStageDigest || lockDiffers) {
+            rmSync(dstDir, { recursive: true, force: true });
+            mkdirSync(path.dirname(dstDir), { recursive: true });
+            cpSync(op.stageDir, dstDir, { recursive: true });
+            mirrorCustomSkill(kitDir, op.name);
+            customLock.skills[op.name].commit = op.commit;
+            if (op.upstreamVersion) {
+              customLock.skills[op.name].upstreamVersion = op.upstreamVersion;
+            }
+            customLock.skills[op.name].updatedAt = nowIso;
+            kitChanged = true;
+          }
           linkSkillAcrossHarnesses(dstDir, op.name, kitDir, homeDir);
-          customLock.skills[op.name].commit = op.commit;
-          customLock.skills[op.name].updatedAt = nowIso;
           updateAgentsSkillLockIfPresent(
             homeDir,
             op.name,
@@ -2806,7 +3667,6 @@ async function handleUpdate(positionals, flags, kitDir, homeDir, asJson) {
             op.treeHash || "",
             nowIso
           );
-          kitChanged = true;
           touchedSkillNames.push(op.name);
           updated.push({
             name: op.name,
@@ -2818,11 +3678,35 @@ async function handleUpdate(positionals, flags, kitDir, homeDir, asJson) {
       }
     }
 
+    // Ensure ~/.agents/skills/taste-skill/assets points to freshly updated design-taste-frontend/assets regardless of order
+    const agentsTasteDir = path.join(homeDir, ".agents", "skills", "taste-skill");
+    if (existsSync(path.join(agentsTasteDir, "SKILL.md"))) {
+      maybeHydrateTasteAssetsInDir(
+        agentsTasteDir,
+        homeDir,
+        kitDir,
+        externalReg.skills?.["design-taste-frontend"]?.commit || ""
+      );
+    }
+
     if (updated.length === 0) {
       const syncedRepos = flags["sync-repos"]
         ? syncRegisteredReposIfAny(kitDir, homeDir, asJson)
         : undefined;
-      if (doPush && hasPendingManagedSkillPush(kitDir, targetName)) {
+      const cloudSynced = flags["sync-cloud"]
+        ? runCloudPluginSync({
+            targets: selectCloudTargetsForSkills(
+              workItems.map((w) => w.name),
+              customLock.skills,
+              Boolean(flags.all)
+            ),
+            dryRun: false,
+            kitDir,
+            homeDir,
+            asJson,
+          })
+        : undefined;
+      if (doPush && hasPendingManagedSkillPush(kitDir, pendingPushScope)) {
         const gitRes = gitCommitAndPushScoped(
           kitDir,
           homeDir,
@@ -2830,7 +3714,7 @@ async function handleUpdate(positionals, flags, kitDir, homeDir, asJson) {
           "chore(skills): push pending updates",
           true,
           asJson,
-          targetName
+          pendingPushScope
         );
         writeOutput(
           {
@@ -2838,6 +3722,7 @@ async function handleUpdate(positionals, flags, kitDir, homeDir, asJson) {
             pushed: gitRes.pushed,
             commit: gitRes.commit || "-",
             ...(syncedRepos ? { syncedRepos } : {}),
+            ...(cloudSynced ? { cloudPlugins: cloudSynced } : {}),
           },
           asJson
         );
@@ -2847,6 +3732,7 @@ async function handleUpdate(positionals, flags, kitDir, homeDir, asJson) {
         {
           status: `all ${skipped.length} tracked skills are already up to date (no-op)`,
           ...(syncedRepos ? { syncedRepos } : {}),
+          ...(cloudSynced ? { cloudPlugins: cloudSynced } : {}),
         },
         asJson
       );
@@ -2867,11 +3753,21 @@ async function handleUpdate(positionals, flags, kitDir, homeDir, asJson) {
       scopedPaths,
       `chore(skills): update ${namesCsv} (v${nextVersion})`,
       doPush,
-      asJson
+      asJson,
+      pendingPushScope
     );
 
     const syncedRepos = flags["sync-repos"]
       ? syncRegisteredReposIfAny(kitDir, homeDir, asJson)
+      : undefined;
+    const cloudSynced = flags["sync-cloud"]
+      ? runCloudPluginSync({
+          targets: selectCloudTargetsForSkills(touchedSkillNames, customLock.skills, Boolean(flags.all)),
+          dryRun: false,
+          kitDir,
+          homeDir,
+          asJson,
+        })
       : undefined;
 
     writeOutput(
@@ -2883,6 +3779,7 @@ async function handleUpdate(positionals, flags, kitDir, homeDir, asJson) {
         count: `${updated.length} updated, ${skipped.length} unchanged`,
         updated,
         ...(syncedRepos ? { syncedRepos } : {}),
+        ...(cloudSynced ? { cloudPlugins: cloudSynced } : {}),
       },
       asJson
     );
@@ -3776,6 +4673,9 @@ async function main() {
       break;
     case "update":
       await handleUpdate(positionals, flags, kitDir, homeDir, asJson);
+      break;
+    case "sync-cloud":
+      handleSyncCloud(positionals, flags, kitDir, homeDir, asJson);
       break;
     case "remove":
       handleRemove(positionals, flags, kitDir, homeDir, asJson);
