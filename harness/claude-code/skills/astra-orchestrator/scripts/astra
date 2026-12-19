@@ -559,14 +559,17 @@ def escape_applescript_str(text: str) -> str:
     return cleaned.replace("\\", "\\\\").replace('"', '\\"')
 
 
-def dispatch_alarm_notification(code: str, title: str, message: str) -> None:
-    """Emit immediate stderr banner everywhere and macOS desktop banner via osascript on Darwin."""
+def dispatch_alarm_notification(code: str, title: str, message: str, *, severity: str = "hard") -> None:
+    """Emit immediate stderr banner everywhere and macOS desktop banner via osascript for non-soft alarms."""
     banner = f"[ASTRA ALARM:{code}] {title} - {message}\n"
     try:
         sys.stderr.write(banner)
         sys.stderr.flush()
     except OSError:
         pass
+
+    if severity == "soft" and os.environ.get("ASTRA_NOTIFY_SOFT") != "1":
+        return
 
     notify_log = os.environ.get("ASTRA_NOTIFY_LOG", "").strip()
     if notify_log:
@@ -579,6 +582,7 @@ def dispatch_alarm_notification(code: str, title: str, message: str) -> None:
                         {
                             "ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                             "code": code,
+                            "severity": severity,
                             "title": title,
                             "message": message,
                             "platform": sys.platform,
@@ -1300,7 +1304,7 @@ def run_monitored_codex(
         elapsed_now = round(time.monotonic() - started_mono, 1)
         alarm_obj = {"code": code, "severity": severity, "detail": detail}
         alarms.append(alarm_obj)
-        dispatch_alarm_notification(code, title, detail)
+        dispatch_alarm_notification(code, title, detail, severity=severity)
         append_alarm_record(
             {
                 "ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -2303,7 +2307,7 @@ def parse_and_run_task(args: list[str]) -> None:
                         detail = f"killed after {elapsed_so_far:.1f}s hard timeout ({hard_timeout_s:g}s)"
                         al = {"code": "timeout", "severity": "hard", "detail": detail}
                         rev_cum_alarms.append(al)
-                        dispatch_alarm_notification("timeout", f"Astra Hard Timeout in {git_ctx['repo_name']}", detail)
+                        dispatch_alarm_notification("timeout", f"Astra Hard Timeout in {git_ctx['repo_name']}", detail, severity="hard")
                         append_alarm_record(
                             {
                                 "ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -2841,7 +2845,7 @@ def run_review(args: list[str]) -> None:
             f"{int(window_minutes)}m for {git_ctx['repo_name']} ({branch_lbl})"
         )
         alarm_obj = {"code": "review_cap_exceeded", "severity": "block", "detail": alarm_detail}
-        dispatch_alarm_notification("review_cap_exceeded", alarm_title, alarm_detail)
+        dispatch_alarm_notification("review_cap_exceeded", alarm_title, alarm_detail, severity="block")
         now_ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         append_alarm_record(
             {
@@ -2971,7 +2975,7 @@ def run_review(args: list[str]) -> None:
                         detail = f"killed after {elapsed_so_far:.1f}s hard timeout ({timeout_s:g}s)"
                         al = {"code": "timeout", "severity": "hard", "detail": detail}
                         cumulative_alarms.append(al)
-                        dispatch_alarm_notification("timeout", f"Astra Hard Timeout in {git_ctx['repo_name']}", detail)
+                        dispatch_alarm_notification("timeout", f"Astra Hard Timeout in {git_ctx['repo_name']}", detail, severity="hard")
                         append_alarm_record(
                             {
                                 "ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),

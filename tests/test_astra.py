@@ -9,6 +9,7 @@ import os
 import pathlib
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -265,6 +266,7 @@ class AstraWatchdogAndCircuitBreakerTests(unittest.TestCase):
         env["PATH"] = f"{self.bin_dir}{os.pathsep}{env.get('PATH', '')}"
         env["ASTRA_NO_AUTO_UPDATE"] = "1"
         env["ASTRA_DISABLE_NOTIFY"] = "1"
+        env.pop("ASTRA_NOTIFY_SOFT", None)
         env["ASTRA_NOTIFY_LOG"] = str(self.notify_log)
         env["FAKE_CODEX_CALL_LOG"] = str(self.call_log)
         env.update(extra)
@@ -346,7 +348,19 @@ class AstraWatchdogAndCircuitBreakerTests(unittest.TestCase):
         alarms = self.read_jsonl(self.home / ".codex" / "tmp" / "astra-orchestrator" / "alarms.jsonl")
         self.assertEqual([a["code"] for a in alarms], ["slow_review"])
         notifs = self.read_jsonl(self.notify_log)
-        self.assertEqual([n["code"] for n in notifs], ["slow_review"])
+        self.assertEqual(notifs, [])
+
+        res_opt_in = self.run_astra(
+            ["review", "--uncommitted", "--intent", "slow run opt in", "--allow-extra-review"],
+            FAKE_CODEX_SCENARIO="slow_and_clean",
+            ASTRA_SOFT_ALARM_SECONDS="0.2",
+            ASTRA_HARD_TIMEOUT_SECONDS="5",
+            ASTRA_NOTIFY_SOFT="1",
+        )
+        self.assertEqual(res_opt_in.returncode, 0, res_opt_in.stdout + res_opt_in.stderr)
+        notifs_opt_in = self.read_jsonl(self.notify_log)
+        self.assertEqual([n["code"] for n in notifs_opt_in], ["slow_review"])
+        self.assertEqual([n["severity"] for n in notifs_opt_in], ["soft"])
 
     def test_hard_timeout_kills_hanging_review_and_returns_diagnostics(self) -> None:
         res = self.run_astra(
@@ -367,6 +381,8 @@ class AstraWatchdogAndCircuitBreakerTests(unittest.TestCase):
         codes = [a["code"] for a in alarms]
         self.assertIn("slow_review", codes)
         self.assertIn("timeout", codes)
+        notifs = self.read_jsonl(self.notify_log)
+        self.assertEqual([n["code"] for n in notifs], ["timeout"])
 
     def test_invalid_timeout_flag_exits_2(self) -> None:
         res = self.run_astra(["review", "--timeout", "0"])
