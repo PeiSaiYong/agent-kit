@@ -1,0 +1,62 @@
+{
+  "id": "midnight-ocean-dark",
+  "label": "Midnight Ocean",
+  "mode": "dark",
+  "seeds": {
+    "background": "#0b1118",
+    "foreground": "#e2edf5",
+    "primary": "#4cc9d8",
+    "primaryForeground": "#07161c",
+    "codeForeground": "#6fd9c4",
+    "sidebar": "#080d13",
+    "card": "#111a24",
+    "homeGlow": "#4cc9d824",
+    "border": "#d8ecf817",
+    "cardBorder": "#d8ecf821",
+    "link": "#7cc2f5",
+    "success": "#68cfa3",
+    "warning": "#eab865",
+    "error": "#f28585",
+    "sidebarStrong": "#05090d",
+    "cardStrong": "#16212e",
+    "borderStrong": "#d8ecf836",
+    "cardBorderStrong": "#d8ecf845"
+  },
+  "syntax": {
+    "comment": "#768a9c",
+    "punctuation": "#9bb0c2",
+    "property": "#6ec5e8",
+    "deleted": "#f28585",
+    "inserted": "#68cfa3",
+    "tag": "#4cc9d8",
+    "constant": "#85b8f2",
+    "number": "#e6bc77",
+    "string": "#79d4b5",
+    "attrName": "#8ec7d9",
+    "builtin": "#6fd9c4",
+    "operator": "#a9bfd1",
+    "variable": "#e2edf5",
+    "attrValue": "#79d4b5",
+    "keyword": "#8daef5",
+    "function": "#5ed1e6",
+    "className": "#7de0cc",
+    "regex": "#d9a773"
+  },
+  "wallpapers": {
+    "home": {
+      "src": "assets/home-dark.svg",
+      "rendering": "auto",
+      "opacity": 1
+    },
+    "chat": {
+      "src": "assets/chat-dark.svg",
+      "rendering": "auto",
+      "opacity": 1
+    },
+    "chatColumn": {
+      "src": "assets/chat-column-dark.svg",
+      "rendering": "auto",
+      "opacity": 1
+    }
+  }
+}

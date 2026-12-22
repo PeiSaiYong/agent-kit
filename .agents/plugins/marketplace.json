@@ -6,7 +6,7 @@
   "plugins": [
     {
       "name": "pstack",
-      "version": "0.15.61",
+      "version": "0.15.62",
       "description": "if you want to go fast, go deep first. pstack helps you write less, but higher quality code. rigorous agent workflows you can parallelize with confidence.",
       "source": {
         "source": "local",

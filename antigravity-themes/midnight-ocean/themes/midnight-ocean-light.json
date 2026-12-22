@@ -1,0 +1,62 @@
+{
+  "id": "midnight-ocean-light",
+  "label": "Midnight Ocean",
+  "mode": "light",
+  "seeds": {
+    "background": "#eef3f7",
+    "foreground": "#121e29",
+    "primary": "#0e677a",
+    "primaryForeground": "#f5fbfd",
+    "codeForeground": "#0c5e70",
+    "sidebar": "#e3ebf1",
+    "card": "#f8fbfd",
+    "homeGlow": "#188da322",
+    "border": "#12233317",
+    "cardBorder": "#12233321",
+    "link": "#14568a",
+    "success": "#166948",
+    "warning": "#875308",
+    "error": "#a82b33",
+    "sidebarStrong": "#d7e2ea",
+    "cardStrong": "#ffffff",
+    "borderStrong": "#12233333",
+    "cardBorderStrong": "#12233342"
+  },
+  "syntax": {
+    "comment": "#586a7a",
+    "punctuation": "#465869",
+    "property": "#0e6278",
+    "deleted": "#a82b33",
+    "inserted": "#166948",
+    "tag": "#0e677a",
+    "constant": "#1c5488",
+    "number": "#7d4f0d",
+    "string": "#17664e",
+    "attrName": "#1b5e6e",
+    "builtin": "#0c5e70",
+    "operator": "#3c4e5e",
+    "variable": "#121e29",
+    "attrValue": "#17664e",
+    "keyword": "#274c8a",
+    "function": "#0d5f78",
+    "className": "#14635c",
+    "regex": "#7a4918"
+  },
+  "wallpapers": {
+    "home": {
+      "src": "assets/home-light.svg",
+      "rendering": "auto",
+      "opacity": 1
+    },
+    "chat": {
+      "src": "assets/chat-light.svg",
+      "rendering": "auto",
+      "opacity": 1
+    },
+    "chatColumn": {
+      "src": "assets/chat-column-light.svg",
+      "rendering": "auto",
+      "opacity": 1
+    }
+  }
+}

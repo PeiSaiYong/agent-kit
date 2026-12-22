@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="abyssBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#13202e"/>
+      <stop offset="100%" stop-color="#0b1118"/>
+    </linearGradient>
+    <linearGradient id="mistBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f8fbfd"/>
+      <stop offset="100%" stop-color="#dbe6ef"/>
+    </linearGradient>
+    <linearGradient id="waveCyan" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#4cc9d8"/>
+      <stop offset="50%" stop-color="#6fd9c4"/>
+      <stop offset="100%" stop-color="#0e677a"/>
+    </linearGradient>
+    <clipPath id="oceanTile">
+      <rect x="28" y="28" width="200" height="200" rx="44"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#oceanTile)">
+    <rect x="28" y="28" width="200" height="200" fill="url(#abyssBg)"/>
+    <polygon points="228,108 228,228 28,228 28,158" fill="url(#mistBg)"/>
+
+    <!-- Layered pelagic wave contours -->
+    <path d="M20 142 C72 118, 118 164, 172 138 C198 126, 216 128, 236 136 L236 236 L20 236 Z" fill="#0e677a" fill-opacity="0.22"/>
+    <path d="M20 142 C72 118, 118 164, 172 138 C198 126, 216 128, 236 136" fill="none" stroke="url(#waveCyan)" stroke-width="4.5" stroke-linecap="round"/>
+    <path d="M20 168 C76 146, 128 188, 184 162 C206 152, 220 154, 236 160" fill="none" stroke="#0e677a" stroke-opacity="0.7" stroke-width="3" stroke-linecap="round"/>
+    <path d="M20 116 C68 96, 114 136, 166 112 C194 100, 214 102, 236 110" fill="none" stroke="#4cc9d8" stroke-opacity="0.55" stroke-width="2.2" stroke-linecap="round"/>
+
+    <!-- Moonlit horizon beacon -->
+    <circle cx="128" cy="84" r="20" fill="#4cc9d8" fill-opacity="0.18"/>
+    <circle cx="128" cy="84" r="11" fill="#e2edf5" stroke="#4cc9d8" stroke-width="2.5"/>
+  </g>
+
+  <rect x="28" y="28" width="200" height="200" rx="44" fill="none" stroke="#4cc9d8" stroke-opacity="0.6" stroke-width="3"/>
+</svg>

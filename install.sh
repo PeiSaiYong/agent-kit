@@ -583,6 +583,118 @@ install_global_rules() (
   fi
 )
 
+validate_theme_bundle() {
+  vb_dir="$1"
+  vb_name="$2"
+  [ -d "$vb_dir" ] && [ ! -L "$vb_dir" ] || return 1
+  [ -f "$vb_dir/plugin.json" ] && [ ! -L "$vb_dir/plugin.json" ] || return 1
+  [ -f "$vb_dir/themes/${vb_name}-dark.json" ] && [ ! -L "$vb_dir/themes/${vb_name}-dark.json" ] || return 1
+  [ -f "$vb_dir/themes/${vb_name}-light.json" ] && [ ! -L "$vb_dir/themes/${vb_name}-light.json" ] || return 1
+  [ -f "$vb_dir/assets/logo.svg" ] && [ ! -L "$vb_dir/assets/logo.svg" ] || return 1
+  for vb_tf in "$vb_dir/themes"/*.json; do
+    [ -f "$vb_tf" ] && [ ! -L "$vb_tf" ] || return 1
+    if grep -Eq '"src"[[:space:]]*:[[:space:]]*""' "$vb_tf"; then
+      return 1
+    fi
+    vb_src_count=$(grep -Ec '"src"[[:space:]]*:' "$vb_tf" || true)
+    vb_srcs=$(sed -n 's/.*"src"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$vb_tf")
+    vb_parsed_count=0
+    for vb_rel in $vb_srcs; do
+      vb_parsed_count=$((vb_parsed_count + 1))
+      case "$vb_rel" in
+        ""|/*|*..*|*://*) return 1 ;;
+        *.svg|*.webp|*.png|*.jpg|*.jpeg) ;;
+        *) return 1 ;;
+      esac
+      [ -f "$vb_dir/$vb_rel" ] && [ ! -L "$vb_dir/$vb_rel" ] || return 1
+    done
+    [ "$vb_parsed_count" -eq "$vb_src_count" ] || return 1
+  done
+  return 0
+}
+
+install_antigravity_themes() {
+  [ -d "$KIT_DIR/antigravity-themes" ] || return 0
+  # Pre-validate all expected and bundled theme directories before touching any destination
+  for req_theme in editorial-ink midnight-ocean lantern-valley; do
+    if ! validate_theme_bundle "$KIT_DIR/antigravity-themes/$req_theme" "$req_theme"; then
+      echo "  [error] Incomplete or invalid required theme bundle: $KIT_DIR/antigravity-themes/$req_theme" >&2
+      return 1
+    fi
+  done
+  for tdir in "$KIT_DIR/antigravity-themes"/*; do
+    [ -e "$tdir" ] || [ -L "$tdir" ] || continue
+    tname="$(basename "$tdir")"
+    case "$tname" in
+      ""|.*|*/*|pstack) continue ;;
+    esac
+    if ! validate_theme_bundle "$tdir" "$tname"; then
+      echo "  [error] Incomplete or invalid theme bundle at $tdir" >&2
+      return 1
+    fi
+  done
+
+  mkdir -p "$HOME/.gemini/config/plugins"
+  for tdir in "$KIT_DIR/antigravity-themes"/*; do
+    [ -d "$tdir" ] && [ ! -L "$tdir" ] || continue
+    tname="$(basename "$tdir")"
+    case "$tname" in
+      ""|.*|*/*|pstack) continue ;;
+    esac
+    tdst="$HOME/.gemini/config/plugins/$tname"
+    if [ -L "$tdst" ]; then
+      echo "  [skip] $tdst is a custom symlink (not overwriting)"
+      continue
+    elif [ -e "$tdst" ] && [ ! -d "$tdst" ]; then
+      echo "  [skip] $tdst already exists as a regular file (not overwriting)"
+      continue
+    elif [ -d "$tdst" ] && [ ! -f "$tdst/.agent-kit-theme" ]; then
+      echo "  [keep] $tdst exists as an independent plugin install (preserving)"
+      continue
+    fi
+    if have agy; then
+      agy plugin install "$tdir"
+      printf 'agent-kit-theme:%s\n' "$tname" > "$tdst/.agent-kit-theme"
+      continue
+    fi
+    ttmp="${tdst}.tmp.$$"
+    rm -rf "$ttmp"
+    mkdir -p "$ttmp"
+    copy_ok=1
+    for titem in plugin.json LICENSE README.md themes assets; do
+      [ -e "$tdir/$titem" ] || continue
+      if [ -L "$tdir/$titem" ]; then
+        copy_ok=0
+        break
+      fi
+      cp -R "$tdir/$titem" "$ttmp/$titem" || copy_ok=0
+    done
+    find "$ttmp" -name ".DS_Store" -exec rm -f {} + 2>/dev/null || true
+    if [ "$copy_ok" -ne 1 ] || ! validate_theme_bundle "$ttmp" "$tname"; then
+      rm -rf "$ttmp"
+      echo "  [error] Failed to stage theme plugin $tname into $tdst" >&2
+      return 1
+    fi
+    printf 'agent-kit-theme:%s\n' "$tname" > "$ttmp/.agent-kit-theme"
+    if [ ! -e "$tdst" ]; then
+      mv "$ttmp" "$tdst"
+    else
+      tbak="${tdst}.bak.$$"
+      rm -rf "$tbak"
+      mv "$tdst" "$tbak"
+      if mv "$ttmp" "$tdst"; then
+        rm -rf "$tbak"
+      else
+        mv "$tbak" "$tdst" 2>/dev/null || true
+        rm -rf "$ttmp"
+        echo "  [error] Failed to replace theme plugin $tname at $tdst" >&2
+        return 1
+      fi
+    fi
+    echo "  [ok] Installed theme plugin to $tdst (without agy CLI)"
+  done
+}
+
 install_antigravity() {
   echo "==> Installing for Antigravity..."
   dst="$HOME/.gemini/config/plugins/pstack"
@@ -606,6 +718,7 @@ install_antigravity() {
     fi
     echo "  [ok] Installed to $dst (without agy CLI)"
   fi
+  install_antigravity_themes
   write_model_rule "$dst/rules/pstack-models.md" antigravity
   if ! cmp -s "$KIT_DIR/rules/verify-problem-first.md" "$dst/rules/verify-problem-first.md"; then
     cp "$KIT_DIR/rules/verify-problem-first.md" "$dst/rules/verify-problem-first.md"

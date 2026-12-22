@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1200" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <style>
+      @keyframes ambientDriftA {
+        0% { opacity: 0.7; transform: translate3d(0, 0, 0) scale(0.98); }
+        100% { opacity: 1; transform: translate3d(-22px, 16px, 0) scale(1.04); }
+      }
+      @keyframes ambientDriftB {
+        0% { opacity: 0.65; transform: translate3d(0, 0, 0) scale(1.02); }
+        100% { opacity: 0.95; transform: translate3d(20px, -18px, 0) scale(0.96); }
+      }
+      .ambient-top {
+        transform-origin: 1360px 140px;
+        animation: ambientDriftA 26s ease-in-out infinite alternate;
+      }
+      .ambient-bottom {
+        transform-origin: 240px 1040px;
+        animation: ambientDriftB 30s ease-in-out infinite alternate;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .ambient-top, .ambient-bottom {
+          animation: none !important;
+        }
+      }
+    </style>
+
+    <radialGradient id="topRightSienna" cx="88%" cy="10%" r="46%">
+      <stop offset="0%" stop-color="#d67a45" stop-opacity="0.10"/>
+      <stop offset="50%" stop-color="#e3a670" stop-opacity="0.04"/>
+      <stop offset="100%" stop-color="#f7f3eb" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="bottomLeftOchre" cx="12%" cy="90%" r="48%">
+      <stop offset="0%" stop-color="#d9a566" stop-opacity="0.09"/>
+      <stop offset="55%" stop-color="#7aa19d" stop-opacity="0.035"/>
+      <stop offset="100%" stop-color="#f7f3eb" stop-opacity="0"/>
+    </radialGradient>
+
+    <pattern id="paperStipple" width="32" height="32" patternUnits="userSpaceOnUse">
+      <circle cx="16" cy="16" r="0.65" fill="#1f1c18" fill-opacity="0.048"/>
+    </pattern>
+  </defs>
+
+  <rect width="1600" height="1200" fill="#f7f3eb"/>
+  <rect width="1600" height="1200" fill="url(#paperStipple)"/>
+
+  <g class="ambient-top">
+    <rect width="1600" height="1200" fill="url(#topRightSienna)"/>
+  </g>
+  <g class="ambient-bottom">
+    <rect width="1600" height="1200" fill="url(#bottomLeftOchre)"/>
+  </g>
+
+  <!-- Whisper-quiet outer studio margin arcs (kept clear of center prose) -->
+  <g fill="none" stroke="#1f1c18" stroke-width="1">
+    <circle cx="1600" cy="0" r="340" stroke-opacity="0.05"/>
+    <circle cx="1600" cy="0" r="520" stroke-opacity="0.032"/>
+    <circle cx="0" cy="1200" r="380" stroke-opacity="0.045"/>
+    <circle cx="0" cy="1200" r="560" stroke-opacity="0.028"/>
+  </g>
+</svg>

@@ -1,0 +1,179 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <style>
+      @keyframes sunbeamBreathe {
+        0% { opacity: 0.48; transform: scale(0.98); }
+        100% { opacity: 0.92; transform: scale(1.03); }
+      }
+      @keyframes cloudDriftSlow {
+        0% { transform: translate3d(-44px, 0, 0); }
+        100% { transform: translate3d(44px, 0, 0); }
+      }
+      @keyframes cloudDriftMed {
+        0% { transform: translate3d(52px, 0, 0); }
+        100% { transform: translate3d(-52px, 0, 0); }
+      }
+      @keyframes birdGlide {
+        0% { transform: translate3d(-34px, 6px, 0); }
+        100% { transform: translate3d(36px, -8px, 0); }
+      }
+      @keyframes petalBreezeA {
+        0% { transform: translate3d(-26px, -18px, 0) rotate(-14deg); opacity: 0.55; }
+        50% { transform: translate3d(12px, 8px, 0) rotate(12deg); opacity: 0.95; }
+        100% { transform: translate3d(38px, 26px, 0) rotate(-6deg); opacity: 0.60; }
+      }
+      @keyframes petalBreezeB {
+        0% { transform: translate3d(24px, -16px, 0) rotate(16deg); opacity: 0.90; }
+        50% { transform: translate3d(-10px, 10px, 0) rotate(-10deg); opacity: 0.60; }
+        100% { transform: translate3d(-34px, 24px, 0) rotate(14deg); opacity: 0.88; }
+      }
+
+      .sunbeams { transform-origin: 1188px 124px; animation: sunbeamBreathe 18s ease-in-out infinite alternate; }
+      .clouds-far { animation: cloudDriftSlow 52s ease-in-out infinite alternate; }
+      .clouds-mid { animation: cloudDriftMed 38s ease-in-out infinite alternate; }
+      .birds { animation: birdGlide 44s ease-in-out infinite alternate; }
+      .petals-a { animation: petalBreezeA 19s ease-in-out infinite alternate -4s; }
+      .petals-b { animation: petalBreezeB 24s ease-in-out infinite alternate -13s; }
+      .petals-c { animation: petalBreezeA 28s ease-in-out infinite alternate -19s; }
+
+      @media (prefers-reduced-motion: reduce) {
+        .sunbeams, .clouds-far, .clouds-mid, .birds, .petals-a, .petals-b, .petals-c {
+          animation: none !important;
+        }
+      }
+    </style>
+
+    <!-- Golden-hour morning valley sky -->
+    <linearGradient id="morningSky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#dce7f5"/>
+      <stop offset="26%" stop-color="#eee8e4"/>
+      <stop offset="48%" stop-color="#fae1c5"/>
+      <stop offset="66%" stop-color="#f5eee4"/>
+      <stop offset="100%" stop-color="#f5f1ea"/>
+    </linearGradient>
+
+    <!-- Morning sun bloom -->
+    <radialGradient id="sunGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#fffdf5" stop-opacity="0.95"/>
+      <stop offset="28%" stop-color="#ffe1a8" stop-opacity="0.55"/>
+      <stop offset="65%" stop-color="#f5ba84" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#fae1c5" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="crepuscularRay" x1="0.8" y1="0" x2="0.2" y2="1">
+      <stop offset="0%" stop-color="#fff7e0" stop-opacity="0.34"/>
+      <stop offset="65%" stop-color="#ffe3b5" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#f5f1ea" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Lush volumetric morning clouds -->
+    <linearGradient id="morningCloud" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.88"/>
+      <stop offset="65%" stop-color="#f7ebe0" stop-opacity="0.52"/>
+      <stop offset="100%" stop-color="#edd9c7" stop-opacity="0"/>
+    </linearGradient>
+
+    <linearGradient id="morningMist" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fffaf2" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#f5f1ea" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Sunlit peach-gold mountain facets -->
+    <linearGradient id="sunFacet" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fce4c7" stop-opacity="0.90"/>
+      <stop offset="100%" stop-color="#d4c7d4" stop-opacity="0.35"/>
+    </linearGradient>
+
+    <!-- Blossom petal shape -->
+    <g id="blossomPetal">
+      <path d="M0 0 C5 -6, 13 -4, 15 2 C11 7, 4 6, 0 0 Z"/>
+    </g>
+  </defs>
+
+  <rect width="1600" height="1000" fill="url(#morningSky)"/>
+
+  <!-- Morning sun & gently breathing crepuscular sunbeams -->
+  <g class="sunbeams">
+    <polygon points="1188,124 720,460 890,460" fill="url(#crepuscularRay)"/>
+    <polygon points="1188,124 960,460 1120,460" fill="url(#crepuscularRay)"/>
+    <polygon points="1188,124 440,440 610,440" fill="url(#crepuscularRay)" fill-opacity="0.7"/>
+    <circle cx="1188" cy="124" r="165" fill="url(#sunGlow)"/>
+  </g>
+  <circle cx="1188" cy="124" r="30" fill="#fffdf7"/>
+
+  <!-- High drifting cumulus clouds -->
+  <g class="clouds-far">
+    <path d="M110 176 C134 148, 178 144, 206 160 C234 124, 298 122, 330 152 C362 140, 404 150, 424 176 Z" fill="url(#morningCloud)"/>
+    <path d="M620 142 C646 116, 690 114, 718 128 C748 98, 808 98, 838 124 C868 114, 906 122, 926 142 Z" fill="url(#morningCloud)"/>
+    <path d="M1260 188 C1282 166, 1320 162, 1344 174 C1370 150, 1418 152, 1444 172 C1468 166, 1498 174, 1514 188 Z" fill="url(#morningCloud)"/>
+  </g>
+
+  <!-- Distant soaring birds over the mountain pass -->
+  <g class="birds" fill="none" stroke="#6c6580" stroke-opacity="0.55" stroke-width="1.6" stroke-linecap="round">
+    <path d="M716 208 Q723 201 730 207 Q737 201 744 208"/>
+    <path d="M754 196 Q760 190 766 195 Q772 190 778 196"/>
+    <path d="M742 220 Q747 215 752 219 Q757 215 762 220" stroke-width="1.3"/>
+  </g>
+
+  <!-- Plane 1: Far watercolor alpine mountain ranges with sunlit facets -->
+  <g>
+    <polygon points="-40,440 128,284 236,332 348,194 496,312 618,266 770,388 770,460 -40,460" fill="#bdCAE0"/>
+    <polygon points="128,284 188,356 236,332" fill="url(#sunFacet)"/>
+    <polygon points="348,194 416,352 496,312" fill="url(#sunFacet)"/>
+    <polygon points="618,266 672,374 770,388" fill="url(#sunFacet)" fill-opacity="0.8"/>
+
+    <polygon points="710,410 894,274 1012,324 1146,204 1284,296 1418,182 1640,340 1640,460 710,460" fill="#b4c2d9"/>
+    <polygon points="894,274 948,358 1012,324" fill="url(#sunFacet)"/>
+    <polygon points="1146,204 1212,344 1284,296" fill="url(#sunFacet)"/>
+    <polygon points="1418,182 1492,354 1640,340" fill="url(#sunFacet)" fill-opacity="0.8"/>
+  </g>
+
+  <!-- Mid-valley morning cloud sea -->
+  <g class="clouds-mid">
+    <path d="M360 378 C398 346, 462 344, 504 362 C548 328, 632 328, 676 358 C718 346, 772 356, 804 378 Z" fill="url(#morningMist)"/>
+    <path d="M1010 368 C1044 342, 1102 340, 1138 356 C1178 326, 1250 328, 1288 352 C1324 342, 1368 350, 1396 368 Z" fill="url(#morningMist)"/>
+  </g>
+
+  <!-- Plane 2: Warm misty foothills -->
+  <path d="M-40 364 C160 332, 360 398, 590 412 C810 426, 1020 376, 1240 352 C1400 334, 1520 348, 1640 336 L1640 540 L-40 540 Z" fill="#d6d3cb"/>
+
+  <!-- Plane 3: Pine-crowned foreground ridges -->
+  <g fill="#e3ddd3">
+    <path d="M-40 410 C150 396, 330 432, 540 468 L540 590 L-40 590 Z"/>
+    <path d="M1640 402 C1430 390, 1240 428, 1040 468 L1040 590 L1640 590 Z"/>
+    <polygon points="48,374 36,412 60,412"/>
+    <polygon points="78,362 64,412 92,412"/>
+    <polygon points="108,378 97,414 119,414"/>
+    <polygon points="154,368 140,416 168,416"/>
+    <polygon points="184,382 173,418 195,418"/>
+    <polygon points="236,380 223,424 249,424"/>
+    <polygon points="266,392 255,428 277,428"/>
+    <polygon points="324,398 312,436 336,436"/>
+    <polygon points="1536,362 1522,408 1550,408"/>
+    <polygon points="1502,374 1490,410 1514,410"/>
+    <polygon points="1456,360 1441,412 1471,412"/>
+    <polygon points="1422,378 1410,414 1434,414"/>
+    <polygon points="1366,374 1353,420 1379,420"/>
+    <polygon points="1334,388 1323,424 1345,424"/>
+    <polygon points="1272,394 1260,432 1284,432"/>
+  </g>
+
+  <!-- Sunlit valley floor -->
+  <rect y="466" width="1600" height="534" fill="#f5f1ea"/>
+
+  <!-- Gently drifting blossom petals & warm golden morning motes -->
+  <g class="petals-a" fill="#e89284" fill-opacity="0.72">
+    <use href="#blossomPetal" transform="translate(278 242) rotate(18) scale(0.95)"/>
+    <use href="#blossomPetal" transform="translate(968 264) rotate(-24) scale(0.70)"/>
+    <circle cx="584" cy="216" r="2.5" fill="#f0a868" fill-opacity="0.65"/>
+  </g>
+  <g class="petals-b" fill="#eba77c" fill-opacity="0.70">
+    <use href="#blossomPetal" transform="translate(1284 252) rotate(-15) scale(0.90)"/>
+    <use href="#blossomPetal" transform="translate(486 278) rotate(28) scale(0.72)"/>
+    <circle cx="1064" cy="212" r="2.4" fill="#e89284" fill-opacity="0.60"/>
+  </g>
+  <g class="petals-c" fill="#e89284" fill-opacity="0.65">
+    <use href="#blossomPetal" transform="translate(692 186) rotate(10) scale(0.62)"/>
+    <use href="#blossomPetal" transform="translate(1136 302) rotate(-32) scale(0.68)"/>
+  </g>
+</svg>

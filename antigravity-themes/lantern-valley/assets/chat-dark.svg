@@ -1,0 +1,161 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1200" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <style>
+      @keyframes chatAurora {
+        0% { opacity: 0.55; transform: translate3d(-20px, -6px, 0) scaleY(0.95); }
+        100% { opacity: 0.90; transform: translate3d(22px, 8px, 0) scaleY(1.06); }
+      }
+      @keyframes chatTwinkleA {
+        0%, 100% { opacity: 0.25; }
+        50% { opacity: 0.80; }
+      }
+      @keyframes chatTwinkleB {
+        0%, 100% { opacity: 0.75; }
+        50% { opacity: 0.22; }
+      }
+      @keyframes chatCloudDrift {
+        0% { transform: translate3d(-34px, 0, 0); }
+        100% { transform: translate3d(34px, 0, 0); }
+      }
+      @keyframes chatLanternLeft {
+        0% { transform: translate3d(0, 32px, 0); opacity: 0.65; }
+        50% { transform: translate3d(14px, -6px, 0); opacity: 0.96; }
+        100% { transform: translate3d(-8px, -42px, 0); opacity: 0.70; }
+      }
+      @keyframes chatLanternRight {
+        0% { transform: translate3d(0, -28px, 0); opacity: 0.92; }
+        50% { transform: translate3d(-14px, 8px, 0); opacity: 0.68; }
+        100% { transform: translate3d(10px, 36px, 0); opacity: 0.90; }
+      }
+
+      .aurora { transform-origin: 800px 140px; animation: chatAurora 24s ease-in-out infinite alternate; }
+      .stars-a { animation: chatTwinkleA 9s ease-in-out infinite; }
+      .stars-b { animation: chatTwinkleB 13s ease-in-out infinite -4s; }
+      .clouds { animation: chatCloudDrift 48s ease-in-out infinite alternate; }
+      .lantern-l { animation: chatLanternLeft 22s ease-in-out infinite alternate -5s; }
+      .lantern-r { animation: chatLanternRight 26s ease-in-out infinite alternate -14s; }
+
+      @media (prefers-reduced-motion: reduce) {
+        .aurora, .stars-a, .stars-b, .clouds, .lantern-l, .lantern-r {
+          animation: none !important;
+        }
+      }
+    </style>
+
+    <linearGradient id="chatSkyDark" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0d0e1f"/>
+      <stop offset="50%" stop-color="#111225"/>
+      <stop offset="86%" stop-color="#1a1732"/>
+      <stop offset="100%" stop-color="#131326"/>
+    </linearGradient>
+
+    <linearGradient id="chatAuroraGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#6ed4a6" stop-opacity="0"/>
+      <stop offset="24%" stop-color="#6ed4a6" stop-opacity="0.11"/>
+      <stop offset="55%" stop-color="#69c6e8" stop-opacity="0.10"/>
+      <stop offset="82%" stop-color="#b68ef2" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#b68ef2" stop-opacity="0"/>
+    </linearGradient>
+
+    <radialGradient id="chatMoonGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#fff5e0" stop-opacity="0.18"/>
+      <stop offset="50%" stop-color="#9e96d9" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#0f1021" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="chatCloudDark" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#5d5585" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#1a1732" stop-opacity="0"/>
+    </linearGradient>
+
+    <linearGradient id="chatRidgeLit" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#252142" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#18162e" stop-opacity="0.4"/>
+    </linearGradient>
+
+    <radialGradient id="chatLanternHalo" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffd28a" stop-opacity="0.45"/>
+      <stop offset="45%" stop-color="#f09a59" stop-opacity="0.15"/>
+      <stop offset="100%" stop-color="#f09a59" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="chatLanternPaper" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#e07546" stop-opacity="0.85"/>
+      <stop offset="70%" stop-color="#ffb86c" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#ffefc2" stop-opacity="0.92"/>
+    </linearGradient>
+
+    <g id="flankLantern">
+      <circle cx="0" cy="0" r="34" fill="url(#chatLanternHalo)"/>
+      <path d="M-7 -10 C-7 -14, 7 -14, 7 -10 L5.5 7 C5.5 9.5, -5.5 9.5, -5.5 7 Z" fill="url(#chatLanternPaper)"/>
+      <circle cx="0" cy="4" r="2.4" fill="#fff9e2"/>
+    </g>
+  </defs>
+
+  <rect width="1600" height="1200" fill="url(#chatSkyDark)"/>
+
+  <!-- Upper canopy twinkling stars (concentrated along outer sky & upper crown) -->
+  <g class="stars-a" fill="#eae5fa">
+    <circle cx="88" cy="74" r="1.3"/>
+    <circle cx="214" cy="146" r="1.1"/>
+    <circle cx="148" cy="276" r="1.2"/>
+    <circle cx="342" cy="64" r="1.2"/>
+    <circle cx="1264" cy="72" r="1.3"/>
+    <circle cx="1486" cy="168" r="1.2"/>
+    <circle cx="1394" cy="292" r="1.1"/>
+    <path d="M182 96 L183.5 100.5 L188 102 L183.5 103.5 L182 108 L180.5 103.5 L176 102 L180.5 100.5 Z" fill="#fff2d6" fill-opacity="0.75"/>
+  </g>
+  <g class="stars-b" fill="#cfc9eb">
+    <circle cx="122" cy="410" r="1.1"/>
+    <circle cx="268" cy="228" r="1.0"/>
+    <circle cx="1328" cy="196" r="1.1"/>
+    <circle cx="1518" cy="348" r="1.2"/>
+    <circle cx="1442" cy="84" r="1.4"/>
+  </g>
+
+  <!-- Soft upper aurora ribbon -->
+  <g class="aurora">
+    <path d="M-80 112 C240 44, 540 168, 860 94 C1160 26, 1400 132, 1680 78 L1680 184 C1390 228, 1150 132, 850 194 C530 262, 240 148, -80 206 Z" fill="url(#chatAuroraGrad)"/>
+  </g>
+
+  <!-- Upper-right crescent moon -->
+  <circle cx="1432" cy="126" r="88" fill="url(#chatMoonGlow)"/>
+  <path d="M1422 104 A20 20 0 1 0 1446 138 A16 16 0 1 1 1422 104 Z" fill="#eeeaf7" fill-opacity="0.72"/>
+
+  <!-- Drifting twilight valley clouds along lower horizon -->
+  <g class="clouds">
+    <path d="M60 968 C94 940, 152 938, 188 954 C226 922, 298 924, 336 950 C372 940, 418 948, 444 968 Z" fill="url(#chatCloudDark)"/>
+    <path d="M1140 956 C1172 930, 1228 928, 1264 944 C1300 916, 1368 918, 1404 942 C1438 932, 1482 940, 1508 956 Z" fill="url(#chatCloudDark)"/>
+  </g>
+
+  <!-- Lower valley mountain bowl (peaks rise on outer flanks, dip gently in center; capped <= #252142 for 12.9:1 text contrast) -->
+  <g>
+    <polygon points="-40,1200 -40,940 136,834 264,904 396,862 580,1012 800,1046 1020,1008 1214,854 1348,908 1482,822 1640,932 1640,1200" fill="#1b1833"/>
+    <polygon points="136,834 202,934 264,904" fill="url(#chatRidgeLit)"/>
+    <polygon points="396,862 464,992 580,1012" fill="url(#chatRidgeLit)"/>
+    <polygon points="1214,854 1284,968 1348,908" fill="url(#chatRidgeLit)"/>
+    <polygon points="1482,822 1554,948 1640,932" fill="url(#chatRidgeLit)"/>
+
+    <!-- Foreground pine foothills -->
+    <path d="M-40 1018 C180 992, 410 1068, 800 1086 C1190 1068, 1420 988, 1640 1014 L1640 1200 L-40 1200 Z" fill="#121226"/>
+    <g fill="#121226">
+      <polygon points="64,978 50,1020 78,1020"/>
+      <polygon points="98,966 82,1022 114,1022"/>
+      <polygon points="132,982 119,1024 145,1024"/>
+      <polygon points="184,976 170,1026 198,1026"/>
+      <polygon points="1528,964 1512,1020 1544,1020"/>
+      <polygon points="1492,978 1478,1022 1506,1022"/>
+      <polygon points="1438,974 1424,1024 1452,1024"/>
+    </g>
+  </g>
+
+  <!-- Gently floating warm sky lanterns on outer flanks (clear of central reading prose) -->
+  <g class="lantern-l">
+    <use href="#flankLantern" transform="translate(138 684) scale(0.85)"/>
+    <use href="#flankLantern" transform="translate(226 492) scale(0.54)"/>
+  </g>
+  <g class="lantern-r">
+    <use href="#flankLantern" transform="translate(1468 624) scale(0.82)"/>
+    <use href="#flankLantern" transform="translate(1372 446) scale(0.50)"/>
+  </g>
+</svg>

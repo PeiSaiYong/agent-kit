@@ -1,0 +1,143 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <style>
+      @keyframes poolDriftA {
+        0% { opacity: 0.72; transform: translate3d(-22px, -8px, 0) scale(0.97); }
+        100% { opacity: 1; transform: translate3d(22px, 10px, 0) scale(1.04); }
+      }
+      @keyframes poolDriftB {
+        0% { opacity: 0.65; transform: translate3d(18px, 10px, 0) scale(1.03); }
+        100% { opacity: 0.96; transform: translate3d(-18px, -10px, 0) scale(0.96); }
+      }
+      @keyframes currentFlowA {
+        0% { transform: translate3d(-36px, -6px, 0); }
+        100% { transform: translate3d(36px, 8px, 0); }
+      }
+      @keyframes currentFlowB {
+        0% { transform: translate3d(32px, 6px, 0); }
+        100% { transform: translate3d(-32px, -8px, 0); }
+      }
+      @keyframes motePulse {
+        0% { opacity: 0.25; }
+        100% { opacity: 0.85; }
+      }
+      .pool-a {
+        transform-origin: 800px 240px;
+        animation: poolDriftA 22s ease-in-out infinite alternate;
+      }
+      .pool-b {
+        transform-origin: 480px 200px;
+        animation: poolDriftB 28s ease-in-out infinite alternate;
+      }
+      .current-a {
+        animation: currentFlowA 20s ease-in-out infinite alternate;
+      }
+      .current-b {
+        animation: currentFlowB 27s ease-in-out infinite alternate;
+      }
+      .motes-a {
+        animation: motePulse 11s ease-in-out infinite alternate;
+      }
+      .motes-b {
+        animation: motePulse 15s ease-in-out infinite alternate-reverse;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .pool-a, .pool-b, .current-a, .current-b, .motes-a, .motes-b {
+          animation: none !important;
+        }
+      }
+    </style>
+
+    <radialGradient id="cyanPool" cx="52%" cy="24%" r="45%">
+      <stop offset="0%" stop-color="#4cc9d8" stop-opacity="0.20"/>
+      <stop offset="48%" stop-color="#22798f" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#0b1118" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="seafoamPool" cx="28%" cy="18%" r="38%">
+      <stop offset="0%" stop-color="#6fd9c4" stop-opacity="0.14"/>
+      <stop offset="55%" stop-color="#1e6b68" stop-opacity="0.05"/>
+      <stop offset="100%" stop-color="#0b1118" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="sapphirePool" cx="76%" cy="20%" r="40%">
+      <stop offset="0%" stop-color="#4b89c8" stop-opacity="0.14"/>
+      <stop offset="58%" stop-color="#1d3d63" stop-opacity="0.05"/>
+      <stop offset="100%" stop-color="#0b1118" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="contourCyan" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#4cc9d8" stop-opacity="0"/>
+      <stop offset="22%" stop-color="#4cc9d8" stop-opacity="0.22"/>
+      <stop offset="50%" stop-color="#6fd9c4" stop-opacity="0.34"/>
+      <stop offset="78%" stop-color="#4cc9d8" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#4cc9d8" stop-opacity="0"/>
+    </linearGradient>
+
+    <linearGradient id="contourSlate" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#e2edf5" stop-opacity="0"/>
+      <stop offset="25%" stop-color="#9bb0c2" stop-opacity="0.11"/>
+      <stop offset="50%" stop-color="#4cc9d8" stop-opacity="0.18"/>
+      <stop offset="75%" stop-color="#9bb0c2" stop-opacity="0.11"/>
+      <stop offset="100%" stop-color="#e2edf5" stop-opacity="0"/>
+    </linearGradient>
+
+    <pattern id="chartGrid" width="36" height="36" patternUnits="userSpaceOnUse">
+      <circle cx="18" cy="18" r="0.65" fill="#d8ecf8" fill-opacity="0.05"/>
+    </pattern>
+  </defs>
+
+  <rect width="1600" height="1000" fill="#0b1118"/>
+  <rect width="1600" height="780" fill="url(#chartGrid)"/>
+
+  <!-- Bioluminescent pelagic light pools -->
+  <g class="pool-b">
+    <rect width="1600" height="840" fill="url(#seafoamPool)"/>
+    <rect width="1600" height="840" fill="url(#sapphirePool)"/>
+  </g>
+  <g class="pool-a">
+    <rect width="1600" height="860" fill="url(#cyanPool)"/>
+  </g>
+
+  <!-- Subtle hydrographic latitude & longitude graticule -->
+  <g stroke="#d8ecf8" stroke-width="1" fill="none">
+    <line x1="280" y1="0" x2="280" y2="700" stroke-opacity="0.045"/>
+    <line x1="800" y1="0" x2="800" y2="660" stroke-opacity="0.04"/>
+    <line x1="1320" y1="0" x2="1320" y2="700" stroke-opacity="0.045"/>
+    <line x1="140" y1="150" x2="1460" y2="150" stroke-opacity="0.04"/>
+    <line x1="180" y1="330" x2="1420" y2="330" stroke-opacity="0.035"/>
+  </g>
+
+  <!-- Undulating bathymetric contour currents (oversized horizontally to prevent edge clipping) -->
+  <g class="current-a" fill="none">
+    <path d="M-120 190 C220 120, 520 265, 860 185 C1180 110, 1420 230, 1720 170" stroke="url(#contourCyan)" stroke-width="1.5"/>
+    <path d="M-120 238 C240 168, 540 310, 880 232 C1190 162, 1430 275, 1720 218" stroke="url(#contourSlate)" stroke-width="1.15"/>
+    <path d="M-120 288 C260 222, 560 356, 900 282 C1210 216, 1440 322, 1720 268" stroke="url(#contourSlate)" stroke-width="1" stroke-dasharray="4 10"/>
+  </g>
+
+  <g class="current-b" fill="none">
+    <path d="M-120 132 C200 205, 540 78, 840 148 C1140 218, 1410 105, 1720 156" stroke="url(#contourSlate)" stroke-width="1.1"/>
+    <path d="M-120 346 C230 412, 560 286, 870 354 C1180 422, 1430 318, 1720 368" stroke="url(#contourCyan)" stroke-width="1.25"/>
+    <path d="M-120 408 C250 468, 580 352, 890 416 C1200 478, 1450 384, 1720 428" stroke="url(#contourSlate)" stroke-width="0.95"/>
+  </g>
+
+  <!-- Softly breathing bioluminescent drift motes & sounding crosshairs -->
+  <g class="motes-a" fill="#6fd9c4">
+    <circle cx="460" cy="176" r="2.2" fill-opacity="0.65"/>
+    <circle cx="724" cy="218" r="1.8" fill-opacity="0.55"/>
+    <circle cx="1036" cy="162" r="2.4" fill-opacity="0.65"/>
+    <circle cx="1190" cy="264" r="1.6" fill-opacity="0.50"/>
+  </g>
+  <g class="motes-b" fill="#4cc9d8">
+    <circle cx="364" cy="282" r="1.8" fill-opacity="0.55"/>
+    <circle cx="618" cy="134" r="2.0" fill-opacity="0.60"/>
+    <circle cx="888" cy="274" r="2.3" fill-opacity="0.65"/>
+    <circle cx="1272" cy="188" r="1.9" fill-opacity="0.55"/>
+  </g>
+
+  <g stroke="#4cc9d8" stroke-opacity="0.34" stroke-width="1">
+    <path d="M274 150 H286 M280 144 V156"/>
+    <path d="M1314 150 H1326 M1320 144 V156"/>
+    <path d="M794 150 H806 M800 144 V156" stroke-opacity="0.44"/>
+  </g>
+</svg>

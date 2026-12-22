@@ -69,6 +69,7 @@ Or run `./install.sh --cursor` to symlink all 90 bundled skills into `~/.cursor/
   - [`generic.md`](./docs/harness/generic.md) (for remote, cloud, headless, or other agent harnesses)
 - **`rules/pstack-models.md`** - bundled model-agnostic `always_on` rule (`inherit` for every role) loaded automatically by Antigravity.
 - **`templates/shared-baseline.md`** seeds missing or empty Antigravity, Codex, and Claude Code globals. Use `--sync-baseline` to back up and replace them. The installer links the on-demand `backend-production-seams` and `monthly-performance-reports` runbooks into `~/.agents/skills` and each selected tool's skills directory.
+- **`antigravity-themes/`** - Paired Dark and Light Antigravity App UI theme plugins (`editorial-ink`, `midnight-ocean`, and `lantern-valley`) with WCAG AA palettes, syntax tokens, and animated SVG wallpapers installed automatically into `~/.gemini/config/plugins/`.
 - **Per-tool manifests & agents:**
   - `plugin.json` + `agents/` for Antigravity
   - `.claude-plugin/marketplace.json` + `harness/claude-code/` for Claude Code

@@ -1,0 +1,57 @@
+{
+  "id": "lantern-valley-light",
+  "label": "Lantern Valley",
+  "mode": "light",
+  "seeds": {
+    "background": "#f5f1ea",
+    "foreground": "#1c1926",
+    "primary": "#a64429",
+    "primaryForeground": "#fdfaf6",
+    "codeForeground": "#8c3b19",
+    "sidebar": "#ebe5dc",
+    "card": "#fcfaf6",
+    "homeGlow": "#e0835824",
+    "border": "#1c192617",
+    "cardBorder": "#1c192621",
+    "link": "#23528a",
+    "success": "#1b6949",
+    "warning": "#855008",
+    "error": "#a6283a",
+    "sidebarStrong": "#e1d9ce",
+    "cardStrong": "#ffffff",
+    "borderStrong": "#1c192633",
+    "cardBorderStrong": "#1c192642"
+  },
+  "syntax": {
+    "comment": "#665f78",
+    "punctuation": "#514a63",
+    "property": "#8f3c1e",
+    "deleted": "#a6283a",
+    "inserted": "#1b6949",
+    "tag": "#a64429",
+    "constant": "#5a3d8a",
+    "number": "#7d4b0d",
+    "string": "#1d664a",
+    "attrName": "#75481d",
+    "builtin": "#23528a",
+    "operator": "#474159",
+    "variable": "#1c1926",
+    "attrValue": "#1d664a",
+    "keyword": "#68388c",
+    "function": "#1f5687",
+    "className": "#15615c",
+    "regex": "#8a3e2b"
+  },
+  "wallpapers": {
+    "home": {
+      "src": "assets/home-light.svg",
+      "rendering": "auto",
+      "opacity": 1
+    },
+    "chat": {
+      "src": "assets/chat-light.svg",
+      "rendering": "auto",
+      "opacity": 1
+    }
+  }
+}

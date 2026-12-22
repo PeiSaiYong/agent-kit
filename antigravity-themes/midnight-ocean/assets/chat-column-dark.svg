@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" preserveAspectRatio="none">
+  <defs>
+    <style>
+      @keyframes depthPulseLeft {
+        0% { transform: translateY(-190px); opacity: 0.50; }
+        100% { transform: translateY(220px); opacity: 0.95; }
+      }
+      @keyframes depthPulseRight {
+        0% { transform: translateY(210px); opacity: 0.92; }
+        100% { transform: translateY(-190px); opacity: 0.50; }
+      }
+      .rail-left {
+        animation: depthPulseLeft 26s ease-in-out infinite alternate;
+      }
+      .rail-right {
+        animation: depthPulseRight 32s ease-in-out infinite alternate;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .rail-left, .rail-right {
+          animation: none !important;
+        }
+      }
+    </style>
+
+    <linearGradient id="biolumPulseLeft" gradientUnits="userSpaceOnUse" x1="14" y1="250" x2="14" y2="580">
+      <stop offset="0%" stop-color="#4cc9d8" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#6fd9c4" stop-opacity="0.46"/>
+      <stop offset="100%" stop-color="#4cc9d8" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="biolumPulseRight" gradientUnits="userSpaceOnUse" x1="986" y1="370" x2="986" y2="700">
+      <stop offset="0%" stop-color="#4cc9d8" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#6fd9c4" stop-opacity="0.46"/>
+      <stop offset="100%" stop-color="#4cc9d8" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Calm pelagic reading well for maximum prose & code clarity -->
+  <rect x="14" y="0" width="972" height="1000" fill="#0b1118" fill-opacity="0.62"/>
+
+  <!-- Stretch-safe nautical depth-gauge margin rails & fathom graduation ticks -->
+  <g stroke="#d8ecf8" stroke-opacity="0.085" stroke-width="1" fill="none">
+    <line x1="14" y1="0" x2="14" y2="1000" vector-effect="non-scaling-stroke"/>
+    <line x1="986" y1="0" x2="986" y2="1000" vector-effect="non-scaling-stroke"/>
+
+    <line x1="9" y1="120" x2="19" y2="120" vector-effect="non-scaling-stroke"/>
+    <line x1="11" y1="310" x2="17" y2="310" vector-effect="non-scaling-stroke"/>
+    <line x1="8" y1="500" x2="20" y2="500" vector-effect="non-scaling-stroke"/>
+    <line x1="11" y1="690" x2="17" y2="690" vector-effect="non-scaling-stroke"/>
+    <line x1="9" y1="880" x2="19" y2="880" vector-effect="non-scaling-stroke"/>
+
+    <line x1="981" y1="120" x2="991" y2="120" vector-effect="non-scaling-stroke"/>
+    <line x1="983" y1="310" x2="989" y2="310" vector-effect="non-scaling-stroke"/>
+    <line x1="980" y1="500" x2="992" y2="500" vector-effect="non-scaling-stroke"/>
+    <line x1="983" y1="690" x2="989" y2="690" vector-effect="non-scaling-stroke"/>
+    <line x1="981" y1="880" x2="991" y2="880" vector-effect="non-scaling-stroke"/>
+  </g>
+
+  <!-- Gliding bioluminescent current along outer margin rails -->
+  <g class="rail-left">
+    <line x1="14" y1="250" x2="14" y2="580" stroke="url(#biolumPulseLeft)" stroke-width="1.5" vector-effect="non-scaling-stroke"/>
+  </g>
+  <g class="rail-right">
+    <line x1="986" y1="370" x2="986" y2="700" stroke="url(#biolumPulseRight)" stroke-width="1.5" vector-effect="non-scaling-stroke"/>
+  </g>
+</svg>

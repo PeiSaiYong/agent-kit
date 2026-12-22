@@ -1,0 +1,275 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <style>
+      @keyframes auroraWaveA {
+        0% { opacity: 0.62; transform: translate3d(-24px, -6px, 0) scaleY(0.94); }
+        100% { opacity: 0.96; transform: translate3d(26px, 10px, 0) scaleY(1.08); }
+      }
+      @keyframes auroraWaveB {
+        0% { opacity: 0.50; transform: translate3d(28px, 8px, 0) scaleY(1.06); }
+        100% { opacity: 0.88; transform: translate3d(-22px, -8px, 0) scaleY(0.92); }
+      }
+      @keyframes twinkleA {
+        0%, 100% { opacity: 0.30; }
+        50% { opacity: 0.95; }
+      }
+      @keyframes twinkleB {
+        0%, 100% { opacity: 0.88; }
+        50% { opacity: 0.25; }
+      }
+      @keyframes cloudDriftFar {
+        0% { transform: translate3d(-38px, 0, 0); }
+        100% { transform: translate3d(38px, 0, 0); }
+      }
+      @keyframes cloudDriftMid {
+        0% { transform: translate3d(46px, 0, 0); }
+        100% { transform: translate3d(-46px, 0, 0); }
+      }
+      @keyframes lanternFloatA {
+        0% { transform: translate3d(0, 26px, 0) rotate(-1.5deg); opacity: 0.72; }
+        50% { transform: translate3d(14px, -8px, 0) rotate(1.5deg); opacity: 1; }
+        100% { transform: translate3d(-8px, -36px, 0) rotate(-1deg); opacity: 0.78; }
+      }
+      @keyframes lanternFloatB {
+        0% { transform: translate3d(0, -22px, 0) rotate(1.2deg); opacity: 0.95; }
+        50% { transform: translate3d(-16px, 6px, 0) rotate(-1.5deg); opacity: 0.75; }
+        100% { transform: translate3d(10px, 28px, 0) rotate(1deg); opacity: 0.92; }
+      }
+      @keyframes waterShimmer {
+        0% { opacity: 0.35; transform: scaleX(0.92); }
+        100% { opacity: 0.75; transform: scaleX(1.08); }
+      }
+
+      .aurora-a { transform-origin: 800px 140px; animation: auroraWaveA 19s ease-in-out infinite alternate; }
+      .aurora-b { transform-origin: 800px 180px; animation: auroraWaveB 25s ease-in-out infinite alternate; }
+      .stars-a { animation: twinkleA 7s ease-in-out infinite; }
+      .stars-b { animation: twinkleB 11s ease-in-out infinite; }
+      .stars-c { animation: twinkleA 15s ease-in-out infinite -4s; }
+      .cloud-far { animation: cloudDriftFar 46s ease-in-out infinite alternate; }
+      .cloud-mid { animation: cloudDriftMid 34s ease-in-out infinite alternate; }
+      .lantern-1 { animation: lanternFloatA 18s ease-in-out infinite alternate -3s; }
+      .lantern-2 { animation: lanternFloatB 23s ease-in-out infinite alternate -11s; }
+      .lantern-3 { animation: lanternFloatA 27s ease-in-out infinite alternate -17s; }
+      .lantern-4 { animation: lanternFloatB 21s ease-in-out infinite alternate -7s; }
+      .shimmer { transform-origin: 800px 510px; animation: waterShimmer 8s ease-in-out infinite alternate; }
+
+      @media (prefers-reduced-motion: reduce) {
+        .aurora-a, .aurora-b, .stars-a, .stars-b, .stars-c,
+        .cloud-far, .cloud-mid, .lantern-1, .lantern-2, .lantern-3, .lantern-4, .shimmer {
+          animation: none !important;
+        }
+      }
+    </style>
+
+    <!-- Night sky gradient -->
+    <linearGradient id="nightSky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0b0c1c"/>
+      <stop offset="24%" stop-color="#171733"/>
+      <stop offset="48%" stop-color="#282044"/>
+      <stop offset="64%" stop-color="#17162e"/>
+      <stop offset="100%" stop-color="#0f1021"/>
+    </linearGradient>
+
+    <!-- Warm valley horizon glow -->
+    <radialGradient id="valleyHorizon" cx="50%" cy="38%" r="45%">
+      <stop offset="0%" stop-color="#f09a59" stop-opacity="0.20"/>
+      <stop offset="45%" stop-color="#9e5a78" stop-opacity="0.11"/>
+      <stop offset="100%" stop-color="#0f1021" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Aurora curtain fills -->
+    <linearGradient id="auroraMint" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#6ed4a6" stop-opacity="0"/>
+      <stop offset="25%" stop-color="#6ed4a6" stop-opacity="0.22"/>
+      <stop offset="55%" stop-color="#69c6e8" stop-opacity="0.20"/>
+      <stop offset="82%" stop-color="#b68ef2" stop-opacity="0.15"/>
+      <stop offset="100%" stop-color="#b68ef2" stop-opacity="0"/>
+    </linearGradient>
+
+    <linearGradient id="auroraOrchid" x1="1" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#c79bf7" stop-opacity="0"/>
+      <stop offset="30%" stop-color="#c79bf7" stop-opacity="0.18"/>
+      <stop offset="65%" stop-color="#6ed4a6" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#69c6e8" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Moonlight halo -->
+    <radialGradient id="moonBloom" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#fff5e0" stop-opacity="0.32"/>
+      <stop offset="40%" stop-color="#c7c2f0" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#171733" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Painted cloud gradients -->
+    <linearGradient id="nightCloud" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#7c73a8" stop-opacity="0.24"/>
+      <stop offset="65%" stop-color="#473e6e" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#282044" stop-opacity="0"/>
+    </linearGradient>
+
+    <linearGradient id="valleyMist" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#9e87a8" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#17162e" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Moonlit mountain ridge facet -->
+    <linearGradient id="moonFacet" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#4d4473" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#272245" stop-opacity="0.4"/>
+    </linearGradient>
+
+    <!-- Sky lantern gradients & reusable lantern artwork -->
+    <radialGradient id="lanternGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffd28a" stop-opacity="0.65"/>
+      <stop offset="38%" stop-color="#f09a59" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#f09a59" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="paperShade" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#e87948"/>
+      <stop offset="60%" stop-color="#ffb86c"/>
+      <stop offset="100%" stop-color="#fff0c4"/>
+    </linearGradient>
+
+    <g id="skyLantern">
+      <circle cx="0" cy="0" r="38" fill="url(#lanternGlow)"/>
+      <path d="M-9 -12 C-9 -17, 9 -17, 9 -12 L7 9 C7 12, -7 12, -7 9 Z" fill="url(#paperShade)"/>
+      <ellipse cx="0" cy="9" rx="6" ry="1.8" fill="#4f2414"/>
+      <circle cx="0" cy="5" r="3.2" fill="#fffbe8"/>
+    </g>
+  </defs>
+
+  <!-- Sky & horizon -->
+  <rect width="1600" height="1000" fill="url(#nightSky)"/>
+  <rect width="1600" height="820" fill="url(#valleyHorizon)"/>
+
+  <!-- Twinkling star clusters (organic pinpoints + 4-point diamond stars) -->
+  <g class="stars-a" fill="#f5f2ff">
+    <circle cx="136" cy="68" r="1.4"/>
+    <circle cx="284" cy="118" r="1.1"/>
+    <circle cx="468" cy="52" r="1.6"/>
+    <circle cx="662" cy="96" r="1.2"/>
+    <circle cx="912" cy="62" r="1.5"/>
+    <circle cx="1068" cy="144" r="1.1"/>
+    <circle cx="1384" cy="78" r="1.5"/>
+    <circle cx="1512" cy="136" r="1.2"/>
+    <path d="M372 74 L374 80 L380 82 L374 84 L372 90 L370 84 L364 82 L370 80 Z" fill="#fff4d9"/>
+    <path d="M984 94 L985.6 99 L991 100.6 L985.6 102.2 L984 107 L982.4 102.2 L977 100.6 L982.4 99 Z"/>
+  </g>
+
+  <g class="stars-b" fill="#dcd6f7">
+    <circle cx="92" cy="154" r="1.1"/>
+    <circle cx="218" cy="84" r="1.5"/>
+    <circle cx="534" cy="136" r="1.3"/>
+    <circle cx="748" cy="48" r="1.5"/>
+    <circle cx="842" cy="128" r="1.1"/>
+    <circle cx="1126" cy="56" r="1.4"/>
+    <circle cx="1296" cy="112" r="1.2"/>
+    <circle cx="1456" cy="54" r="1.6"/>
+    <path d="M608 72 L609.6 77 L615 78.6 L609.6 80.2 L608 85 L606.4 80.2 L601 78.6 L606.4 77 Z" fill="#d9f5eb"/>
+  </g>
+
+  <g class="stars-c" fill="#eeeaf7">
+    <circle cx="176" cy="192" r="1.1"/>
+    <circle cx="418" cy="166" r="1.2"/>
+    <circle cx="702" cy="164" r="1.0"/>
+    <circle cx="1024" cy="192" r="1.2"/>
+    <circle cx="1346" cy="176" r="1.1"/>
+  </g>
+
+  <!-- Undulating Aurora Borealis curtains (pure organic filled vector art) -->
+  <g class="aurora-b">
+    <path d="M-80 156 C210 74, 470 212, 790 128 C1090 48, 1340 176, 1680 96 L1680 218 C1350 282, 1080 162, 780 232 C470 304, 210 186, -80 248 Z" fill="url(#auroraOrchid)"/>
+  </g>
+  <g class="aurora-a">
+    <path d="M-80 108 C240 192, 540 52, 860 136 C1150 212, 1390 88, 1680 144 L1680 236 C1380 188, 1140 296, 850 226 C530 148, 240 274, -80 198 Z" fill="url(#auroraMint)"/>
+  </g>
+
+  <!-- Luminous crescent moon -->
+  <circle cx="1218" cy="118" r="115" fill="url(#moonBloom)"/>
+  <circle cx="1218" cy="118" r="52" fill="#fff5e0" fill-opacity="0.10"/>
+  <path d="M1206 92 A26 26 0 1 0 1236 134 A21 21 0 1 1 1206 92 Z" fill="#fff6e3"/>
+
+  <!-- Far drifting cloud banks behind peaks -->
+  <g class="cloud-far">
+    <path d="M120 262 C138 242, 174 238, 196 250 C216 226, 264 224, 288 246 C312 238, 344 246, 358 262 Z" fill="url(#nightCloud)"/>
+    <path d="M880 246 C904 224, 948 220, 976 236 C1004 208, 1062 210, 1090 234 C1120 226, 1156 232, 1176 248 Z" fill="url(#nightCloud)"/>
+  </g>
+
+  <!-- Plane 1: Far faceted alpine mountain ranges -->
+  <g>
+    <!-- Left alpine massif -->
+    <polygon points="-40,440 128,284 236,332 348,194 496,312 618,266 770,388 770,460 -40,460" fill="#231e3d"/>
+    <!-- Moonlit right-facing slopes on left massif -->
+    <polygon points="128,284 188,356 236,332" fill="url(#moonFacet)"/>
+    <polygon points="348,194 416,352 496,312" fill="url(#moonFacet)"/>
+    <polygon points="618,266 672,374 770,388" fill="url(#moonFacet)" fill-opacity="0.7"/>
+
+    <!-- Right alpine massif -->
+    <polygon points="710,410 894,274 1012,324 1146,204 1284,296 1418,182 1640,340 1640,460 710,460" fill="#201c38"/>
+    <!-- Moonlit slopes near the crescent moon -->
+    <polygon points="894,274 948,358 1012,324" fill="url(#moonFacet)"/>
+    <polygon points="1146,204 1212,344 1284,296" fill="url(#moonFacet)"/>
+    <polygon points="1418,182 1492,354 1640,340" fill="url(#moonFacet)" fill-opacity="0.75"/>
+  </g>
+
+  <!-- Mid-valley drifting mist clouds -->
+  <g class="cloud-mid">
+    <path d="M430 374 C462 348, 516 346, 552 362 C588 334, 658 334, 696 358 C732 348, 778 356, 804 376 Z" fill="url(#valleyMist)"/>
+    <path d="M1080 364 C1110 342, 1158 340, 1188 354 C1222 330, 1282 332, 1314 352 C1344 344, 1380 352, 1404 366 Z" fill="url(#valleyMist)"/>
+  </g>
+
+  <!-- Plane 2: Mid twilight saddle hills -->
+  <path d="M-40 364 C160 332, 360 398, 590 412 C810 426, 1020 376, 1240 352 C1400 334, 1520 348, 1640 336 L1640 540 L-40 540 Z" fill="#18162e"/>
+
+  <!-- Plane 3: Pine-crowned foreground ridges framing the mountain lake -->
+  <g fill="#121225">
+    <path d="M-40 410 C150 396, 330 432, 540 468 L540 590 L-40 590 Z"/>
+    <path d="M1640 402 C1430 390, 1240 428, 1040 468 L1040 590 L1640 590 Z"/>
+    <!-- Hand-crafted alpine pine tree spires along left ridge -->
+    <polygon points="48,374 36,412 60,412"/>
+    <polygon points="78,362 64,412 92,412"/>
+    <polygon points="108,378 97,414 119,414"/>
+    <polygon points="154,368 140,416 168,416"/>
+    <polygon points="184,382 173,418 195,418"/>
+    <polygon points="236,380 223,424 249,424"/>
+    <polygon points="266,392 255,428 277,428"/>
+    <polygon points="324,398 312,436 336,436"/>
+    <polygon points="384,412 374,446 394,446"/>
+    <!-- Alpine pine tree spires along right ridge -->
+    <polygon points="1536,362 1522,408 1550,408"/>
+    <polygon points="1502,374 1490,410 1514,410"/>
+    <polygon points="1456,360 1441,412 1471,412"/>
+    <polygon points="1422,378 1410,414 1434,414"/>
+    <polygon points="1366,374 1353,420 1379,420"/>
+    <polygon points="1334,388 1323,424 1345,424"/>
+    <polygon points="1272,394 1260,432 1284,432"/>
+    <polygon points="1212,408 1202,442 1222,442"/>
+  </g>
+
+  <!-- Tranquil lake floor & subtle shimmering reflections -->
+  <rect y="466" width="1600" height="534" fill="#0f1021"/>
+  <g class="shimmer">
+    <rect x="724" y="484" width="152" height="2.5" rx="1.25" fill="#f09a59" fill-opacity="0.24"/>
+    <rect x="756" y="498" width="88" height="2" rx="1" fill="#fff0c4" fill-opacity="0.18"/>
+    <rect x="690" y="514" width="110" height="2" rx="1" fill="#8ebcf7" fill-opacity="0.14"/>
+    <rect x="830" y="522" width="76" height="1.8" rx="0.9" fill="#f09a59" fill-opacity="0.16"/>
+  </g>
+
+  <!-- Floating glowing sky lanterns rising across the valley -->
+  <g class="lantern-1">
+    <use href="#skyLantern" transform="translate(264 256) scale(0.95)"/>
+    <use href="#skyLantern" transform="translate(946 292) scale(0.52)"/>
+  </g>
+  <g class="lantern-2">
+    <use href="#skyLantern" transform="translate(1316 244) scale(0.88)"/>
+    <use href="#skyLantern" transform="translate(644 268) scale(0.48)"/>
+  </g>
+  <g class="lantern-3">
+    <use href="#skyLantern" transform="translate(458 198) scale(0.66)"/>
+    <use href="#skyLantern" transform="translate(1098 206) scale(0.62)"/>
+  </g>
+  <g class="lantern-4">
+    <use href="#skyLantern" transform="translate(792 224) scale(0.40)"/>
+  </g>
+</svg>

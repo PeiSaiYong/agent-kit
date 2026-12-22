@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1200" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <style>
+      @keyframes tideCornerA {
+        0% { opacity: 0.68; transform: translate3d(0, 0, 0) scale(0.98); }
+        100% { opacity: 1; transform: translate3d(-24px, 16px, 0) scale(1.04); }
+      }
+      @keyframes tideCornerB {
+        0% { opacity: 0.65; transform: translate3d(0, 0, 0) scale(1.02); }
+        100% { opacity: 0.95; transform: translate3d(20px, -18px, 0) scale(0.96); }
+      }
+      .corner-top {
+        transform-origin: 1380px 140px;
+        animation: tideCornerA 26s ease-in-out infinite alternate;
+      }
+      .corner-bottom {
+        transform-origin: 220px 1060px;
+        animation: tideCornerB 31s ease-in-out infinite alternate;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .corner-top, .corner-bottom {
+          animation: none !important;
+        }
+      }
+    </style>
+
+    <radialGradient id="topFjordWash" cx="88%" cy="10%" r="46%">
+      <stop offset="0%" stop-color="#2ea3ba" stop-opacity="0.11"/>
+      <stop offset="52%" stop-color="#62b6c7" stop-opacity="0.04"/>
+      <stop offset="100%" stop-color="#eef3f7" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="bottomSeaGlassWash" cx="12%" cy="90%" r="48%">
+      <stop offset="0%" stop-color="#48b5a3" stop-opacity="0.095"/>
+      <stop offset="55%" stop-color="#5d96cc" stop-opacity="0.035"/>
+      <stop offset="100%" stop-color="#eef3f7" stop-opacity="0"/>
+    </radialGradient>
+
+    <pattern id="coastalChartDots" width="34" height="34" patternUnits="userSpaceOnUse">
+      <circle cx="17" cy="17" r="0.6" fill="#121e29" fill-opacity="0.045"/>
+    </pattern>
+  </defs>
+
+  <rect width="1600" height="1200" fill="#eef3f7"/>
+  <rect width="1600" height="1200" fill="url(#coastalChartDots)"/>
+
+  <g class="corner-top">
+    <rect width="1600" height="1200" fill="url(#topFjordWash)"/>
+  </g>
+  <g class="corner-bottom">
+    <rect width="1600" height="1200" fill="url(#bottomSeaGlassWash)"/>
+  </g>
+
+  <!-- Whisper-subtle bathymetric corner isolines outside the center prose column -->
+  <g fill="none" stroke="#0e677a" stroke-width="1">
+    <path d="M1180 0 C1240 160, 1410 240, 1600 290" stroke-opacity="0.075"/>
+    <path d="M1060 0 C1150 220, 1360 340, 1600 400" stroke-opacity="0.045"/>
+    <path d="M0 910 C190 960, 360 1040, 420 1200" stroke-opacity="0.07"/>
+    <path d="M0 800 C240 860, 450 980, 540 1200" stroke-opacity="0.04"/>
+  </g>
+</svg>

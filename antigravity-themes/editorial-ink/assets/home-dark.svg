@@ -1,0 +1,131 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <style>
+      @keyframes breatheWarm {
+        0% { opacity: 0.72; transform: translate3d(-18px, -8px, 0) scale(0.97); }
+        100% { opacity: 1; transform: translate3d(18px, 10px, 0) scale(1.04); }
+      }
+      @keyframes breatheBrass {
+        0% { opacity: 0.65; transform: translate3d(16px, 12px, 0) scale(1.03); }
+        100% { opacity: 0.95; transform: translate3d(-14px, -10px, 0) scale(0.96); }
+      }
+      @keyframes dialSpin {
+        from { transform: rotate(0deg); }
+        to { transform: rotate(360deg); }
+      }
+      @keyframes dialCounter {
+        from { transform: rotate(360deg); }
+        to { transform: rotate(0deg); }
+      }
+      .glow-warm {
+        transform-origin: 800px 260px;
+        animation: breatheWarm 20s ease-in-out infinite alternate;
+      }
+      .glow-brass {
+        transform-origin: 540px 220px;
+        animation: breatheBrass 26s ease-in-out infinite alternate;
+      }
+      .dial-slow {
+        transform-origin: 800px 270px;
+        animation: dialSpin 110s linear infinite;
+      }
+      .dial-reverse {
+        transform-origin: 800px 270px;
+        animation: dialCounter 78s linear infinite;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .glow-warm, .glow-brass, .dial-slow, .dial-reverse {
+          animation: none !important;
+        }
+      }
+    </style>
+
+    <radialGradient id="amberPool" cx="50%" cy="27%" r="44%">
+      <stop offset="0%" stop-color="#e08852" stop-opacity="0.20"/>
+      <stop offset="45%" stop-color="#c96a38" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#141311" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="brassPool" cx="34%" cy="20%" r="38%">
+      <stop offset="0%" stop-color="#d9a566" stop-opacity="0.13"/>
+      <stop offset="55%" stop-color="#8c6338" stop-opacity="0.05"/>
+      <stop offset="100%" stop-color="#141311" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="slatePool" cx="68%" cy="22%" r="36%">
+      <stop offset="0%" stop-color="#6b8ea6" stop-opacity="0.10"/>
+      <stop offset="60%" stop-color="#3a4c59" stop-opacity="0.03"/>
+      <stop offset="100%" stop-color="#141311" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="horizonLine" gradientUnits="userSpaceOnUse" x1="120" y1="270" x2="1480" y2="270">
+      <stop offset="0%" stop-color="#ebe5da" stop-opacity="0"/>
+      <stop offset="20%" stop-color="#ebe5da" stop-opacity="0.10"/>
+      <stop offset="50%" stop-color="#e08852" stop-opacity="0.28"/>
+      <stop offset="80%" stop-color="#ebe5da" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#ebe5da" stop-opacity="0"/>
+    </linearGradient>
+
+    <pattern id="editorialDots" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="14" cy="14" r="0.7" fill="#ebe5da" fill-opacity="0.055"/>
+    </pattern>
+  </defs>
+
+  <!-- Base archival ink canvas -->
+  <rect width="1600" height="1000" fill="#141311"/>
+  <rect width="1600" height="760" fill="url(#editorialDots)"/>
+
+  <!-- Ambient breathing light pools -->
+  <g class="glow-brass">
+    <rect width="1600" height="820" fill="url(#brassPool)"/>
+    <rect width="1600" height="820" fill="url(#slatePool)"/>
+  </g>
+  <g class="glow-warm">
+    <rect width="1600" height="860" fill="url(#amberPool)"/>
+  </g>
+
+  <!-- Editorial drafting grid & monograph geometry -->
+  <g stroke="#ebe5da" stroke-width="1" fill="none">
+    <!-- Vertical golden-ratio folio guides -->
+    <line x1="296" y1="0" x2="296" y2="720" stroke-opacity="0.06"/>
+    <line x1="608" y1="0" x2="608" y2="680" stroke-opacity="0.045"/>
+    <line x1="992" y1="0" x2="992" y2="680" stroke-opacity="0.045"/>
+    <line x1="1304" y1="0" x2="1304" y2="720" stroke-opacity="0.06"/>
+
+    <!-- Horizontal drafting lines -->
+    <line x1="140" y1="126" x2="1460" y2="126" stroke-opacity="0.05"/>
+    <line x1="120" y1="270" x2="1480" y2="270" stroke="url(#horizonLine)"/>
+    <line x1="220" y1="414" x2="1380" y2="414" stroke-opacity="0.045"/>
+
+    <!-- Diagonal perspective rays -->
+    <line x1="420" y1="0" x2="1180" y2="540" stroke-opacity="0.035"/>
+    <line x1="1180" y1="0" x2="420" y2="540" stroke-opacity="0.035"/>
+
+    <!-- Concentric celestial / architectural compass circles -->
+    <circle cx="800" cy="270" r="124" stroke-opacity="0.11"/>
+    <circle cx="800" cy="270" r="204" stroke-opacity="0.09"/>
+    <circle cx="800" cy="270" r="328" stroke-opacity="0.07"/>
+    <circle cx="800" cy="270" r="468" stroke-opacity="0.045"/>
+  </g>
+
+  <!-- Slowly rotating vernier scale & accent arc -->
+  <g class="dial-slow" fill="none">
+    <circle cx="800" cy="270" r="264" stroke="#e08852" stroke-opacity="0.22" stroke-width="1.2" stroke-dasharray="2 16"/>
+    <circle cx="800" cy="270" r="264" stroke="#ebe5da" stroke-opacity="0.12" stroke-width="5" stroke-dasharray="1 65"/>
+  </g>
+
+  <g class="dial-reverse" fill="none">
+    <circle cx="800" cy="270" r="164" stroke="#e08852" stroke-opacity="0.28" stroke-width="1.25" stroke-dasharray="96 420" stroke-linecap="round"/>
+    <circle cx="964" cy="270" r="3" fill="#e08852" fill-opacity="0.75"/>
+    <circle cx="636" cy="270" r="2.2" fill="#d9a566" fill-opacity="0.55"/>
+  </g>
+
+  <!-- Precision registration marks (+) -->
+  <g stroke="#e08852" stroke-opacity="0.38" stroke-width="1">
+    <path d="M290 126 H302 M296 120 V132"/>
+    <path d="M1298 126 H1310 M1304 120 V132"/>
+    <path d="M290 414 H302 M296 408 V420"/>
+    <path d="M1298 414 H1310 M1304 408 V420"/>
+    <path d="M794 270 H806 M800 264 V276" stroke-opacity="0.5"/>
+  </g>
+</svg>

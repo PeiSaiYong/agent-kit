@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="cardDark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#221f1b"/>
+      <stop offset="100%" stop-color="#141311"/>
+    </linearGradient>
+    <linearGradient id="paperLight" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fdfbf7"/>
+      <stop offset="100%" stop-color="#ebe4d6"/>
+    </linearGradient>
+    <linearGradient id="accentNib" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#e89a66"/>
+      <stop offset="100%" stop-color="#b55124"/>
+    </linearGradient>
+    <clipPath id="tileClip">
+      <rect x="28" y="28" width="200" height="200" rx="44"/>
+    </clipPath>
+  </defs>
+  <!-- 10%+ outer margin baked in; high-contrast border reads on both dark and light UI -->
+  <g clip-path="url(#tileClip)">
+    <rect x="28" y="28" width="200" height="200" fill="url(#cardDark)"/>
+    <polygon points="228,28 228,228 28,228" fill="url(#paperLight)"/>
+    <!-- Subtle editorial grid hairlines -->
+    <line x1="64" y1="28" x2="64" y2="192" stroke="#ebe5da" stroke-opacity="0.14" stroke-width="1.5"/>
+    <line x1="192" y1="64" x2="192" y2="228" stroke="#1f1c18" stroke-opacity="0.14" stroke-width="1.5"/>
+    <line x1="28" y1="228" x2="228" y2="28" stroke="#e08852" stroke-opacity="0.55" stroke-width="2"/>
+  </g>
+  <!-- Outer frame ring visible on any background -->
+  <rect x="28" y="28" width="200" height="200" rx="44" fill="none" stroke="#c9885b" stroke-opacity="0.65" stroke-width="3"/>
+  <!-- Fountain nib / architectural compass emblem at center -->
+  <path d="M128 66 L166 134 L144 182 L112 182 L90 134 Z" fill="url(#accentNib)" stroke="#141311" stroke-width="3" stroke-linejoin="round"/>
+  <line x1="128" y1="68" x2="128" y2="132" stroke="#fdfaf5" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="128" cy="136" r="7.5" fill="#141311" stroke="#fdfaf5" stroke-width="2.5"/>
+</svg>

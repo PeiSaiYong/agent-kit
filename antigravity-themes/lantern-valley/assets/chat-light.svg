@@ -1,0 +1,119 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1200" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <style>
+      @keyframes chatSunBreathe {
+        0% { opacity: 0.55; transform: scale(0.98); }
+        100% { opacity: 0.92; transform: scale(1.03); }
+      }
+      @keyframes chatCloudMorning {
+        0% { transform: translate3d(-38px, 0, 0); }
+        100% { transform: translate3d(38px, 0, 0); }
+      }
+      @keyframes chatBirds {
+        0% { transform: translate3d(-28px, 5px, 0); }
+        100% { transform: translate3d(28px, -6px, 0); }
+      }
+      @keyframes chatPetalLeft {
+        0% { transform: translate3d(-18px, -22px, 0) rotate(-14deg); opacity: 0.55; }
+        50% { transform: translate3d(12px, 6px, 0) rotate(12deg); opacity: 0.88; }
+        100% { transform: translate3d(26px, 28px, 0) rotate(-8deg); opacity: 0.58; }
+      }
+      @keyframes chatPetalRight {
+        0% { transform: translate3d(18px, -20px, 0) rotate(15deg); opacity: 0.85; }
+        50% { transform: translate3d(-12px, 8px, 0) rotate(-10deg); opacity: 0.58; }
+        100% { transform: translate3d(-26px, 26px, 0) rotate(12deg); opacity: 0.82; }
+      }
+
+      .sun-glow { transform-origin: 1436px 118px; animation: chatSunBreathe 20s ease-in-out infinite alternate; }
+      .clouds { animation: chatCloudMorning 50s ease-in-out infinite alternate; }
+      .birds { animation: chatBirds 44s ease-in-out infinite alternate; }
+      .petal-l { animation: chatPetalLeft 21s ease-in-out infinite alternate -6s; }
+      .petal-r { animation: chatPetalRight 25s ease-in-out infinite alternate -15s; }
+
+      @media (prefers-reduced-motion: reduce) {
+        .sun-glow, .clouds, .birds, .petal-l, .petal-r {
+          animation: none !important;
+        }
+      }
+    </style>
+
+    <linearGradient id="chatSkyLight" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#eaf0f8"/>
+      <stop offset="35%" stop-color="#f5f1ea"/>
+      <stop offset="82%" stop-color="#f7ede0"/>
+      <stop offset="100%" stop-color="#efe8dd"/>
+    </linearGradient>
+
+    <radialGradient id="chatSunHalo" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#fffdf6" stop-opacity="0.90"/>
+      <stop offset="35%" stop-color="#fde2b2" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#f5f1ea" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="chatCloudLight" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.82"/>
+      <stop offset="70%" stop-color="#f5ebe0" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#f5f1ea" stop-opacity="0"/>
+    </linearGradient>
+
+    <linearGradient id="chatSunFacet" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#faead4" stop-opacity="0.90"/>
+      <stop offset="100%" stop-color="#dce2ee" stop-opacity="0.40"/>
+    </linearGradient>
+
+    <g id="chatPetal">
+      <path d="M0 0 C5 -6, 12 -4, 14 2 C10 6, 4 5, 0 0 Z"/>
+    </g>
+  </defs>
+
+  <rect width="1600" height="1200" fill="url(#chatSkyLight)"/>
+
+  <!-- Upper-right warm morning sun bloom -->
+  <g class="sun-glow">
+    <circle cx="1436" cy="118" r="170" fill="url(#chatSunHalo)"/>
+  </g>
+  <circle cx="1436" cy="118" r="24" fill="#fffdf7" fill-opacity="0.88"/>
+
+  <!-- Soft drifting morning cumulus clouds -->
+  <g class="clouds">
+    <path d="M70 156 C96 130, 140 126, 168 140 C198 110, 258 110, 288 136 C318 126, 356 134, 376 156 Z" fill="url(#chatCloudLight)"/>
+    <path d="M1080 946 C1114 918, 1172 916, 1208 932 C1246 902, 1316 904, 1354 928 C1388 918, 1434 926, 1460 946 Z" fill="url(#chatCloudLight)"/>
+  </g>
+
+  <!-- Distant soaring birds in upper-left valley sky -->
+  <g class="birds" fill="none" stroke="#7c758f" stroke-opacity="0.42" stroke-width="1.5" stroke-linecap="round">
+    <path d="M212 204 Q218 198 224 203 Q230 198 236 204"/>
+    <path d="M244 193 Q249 188 254 192 Q259 188 264 193"/>
+  </g>
+
+  <!-- Lower valley mountain bowl (all tones >= #dce2ee for 13.3:1 text contrast) -->
+  <g>
+    <polygon points="-40,1200 -40,940 136,834 264,904 396,862 580,1012 800,1046 1020,1008 1214,854 1348,908 1482,822 1640,932 1640,1200" fill="#dce2ee"/>
+    <polygon points="136,834 202,934 264,904" fill="url(#chatSunFacet)"/>
+    <polygon points="396,862 464,992 580,1012" fill="url(#chatSunFacet)"/>
+    <polygon points="1214,854 1284,968 1348,908" fill="url(#chatSunFacet)"/>
+    <polygon points="1482,822 1554,948 1640,932" fill="url(#chatSunFacet)"/>
+
+    <!-- Foreground sunlit pine hills -->
+    <path d="M-40 1018 C180 992, 410 1068, 800 1086 C1190 1068, 1420 988, 1640 1014 L1640 1200 L-40 1200 Z" fill="#e7e0d5"/>
+    <g fill="#e7e0d5">
+      <polygon points="64,978 50,1020 78,1020"/>
+      <polygon points="98,966 82,1022 114,1022"/>
+      <polygon points="132,982 119,1024 145,1024"/>
+      <polygon points="184,976 170,1026 198,1026"/>
+      <polygon points="1528,964 1512,1020 1544,1020"/>
+      <polygon points="1492,978 1478,1022 1506,1022"/>
+      <polygon points="1438,974 1424,1024 1452,1024"/>
+    </g>
+  </g>
+
+  <!-- Gently drifting sakura petals along outer valley flanks -->
+  <g class="petal-l" fill="#e89487" fill-opacity="0.62">
+    <use href="#chatPetal" transform="translate(146 568) rotate(18) scale(0.92)"/>
+    <use href="#chatPetal" transform="translate(218 396) rotate(-22) scale(0.68)"/>
+  </g>
+  <g class="petal-r" fill="#eba97e" fill-opacity="0.62">
+    <use href="#chatPetal" transform="translate(1456 534) rotate(-16) scale(0.90)"/>
+    <use href="#chatPetal" transform="translate(1386 372) rotate(24) scale(0.66)"/>
+  </g>
+</svg>

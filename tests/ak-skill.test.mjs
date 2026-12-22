@@ -959,3 +959,285 @@ test("Codex bare $skill invariant: custom skills materialize in ~/.agents/skills
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("install.sh --antigravity validates theme schemas, preserves independent colliding plugins, guards incomplete bundles, and does not mask agy CLI failures", () => {
+  const { root, kitDir, homeDir } = createSandboxKit();
+  try {
+    cpSync(INSTALL_SH, path.join(kitDir, "install.sh"));
+    cpSync(path.resolve(__dirname, "../rules"), path.join(kitDir, "rules"), { recursive: true });
+    cpSync(path.resolve(__dirname, "../templates"), path.join(kitDir, "templates"), { recursive: true });
+    cpSync(path.resolve(__dirname, "../antigravity-overrides"), path.join(kitDir, "antigravity-overrides"), {
+      recursive: true,
+    });
+    cpSync(path.resolve(__dirname, "../antigravity-themes"), path.join(kitDir, "antigravity-themes"), {
+      recursive: true,
+    });
+    execFileSync("git", ["init", "-q", kitDir]);
+
+    const otherPlugin = path.join(homeDir, ".gemini", "config", "plugins", "my-unrelated-plugin");
+    mkdirSync(otherPlugin, { recursive: true });
+    writeFileSync(path.join(otherPlugin, "plugin.json"), JSON.stringify({ name: "my-unrelated-plugin" }));
+
+    const noAgyEnv = {
+      ...process.env,
+      HOME: homeDir,
+      AGENT_KIT_DIR: kitDir,
+      PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+    };
+
+    const run1 = spawnSync("sh", [path.join(kitDir, "install.sh"), "--antigravity", "--no-pull", "--offline", "--no-hygiene"], {
+      encoding: "utf8",
+      env: noAgyEnv,
+    });
+    assert.equal(run1.status, 0, run1.stdout + run1.stderr);
+
+    const allowedManifestKeys = new Set([
+      "name",
+      "description",
+      "logo",
+      "suggestedPrompts",
+      "displayName",
+      "version",
+      "author",
+      "homepage",
+      "repository",
+      "disabled",
+    ]);
+    const reservedBoth = new Set(["Default", "Catppuccin", "Everforest", "Gruvbox Material"]);
+    const reservedLight = new Set(["Default Light", "Legacy Light", "One Light", "Solarized Light"]);
+    const reservedDark = new Set([
+      "Default Dark",
+      "Legacy Dark",
+      "Dracula",
+      "Monokai",
+      "Nord",
+      "One Dark Pro",
+      "Solarized Dark",
+      "Tokyo Night",
+      "Vesper",
+    ]);
+    const coreSeeds = new Set(["background", "foreground", "primary", "primaryForeground", "codeForeground"]);
+    const allowedExtraSeeds = new Set([
+      "sidebar",
+      "card",
+      "homeGlow",
+      "border",
+      "cardBorder",
+      "link",
+      "success",
+      "warning",
+      "error",
+      "sidebarStrong",
+      "cardStrong",
+      "borderStrong",
+      "cardBorderStrong",
+    ]);
+    const allowedSyntax = new Set([
+      "comment",
+      "punctuation",
+      "property",
+      "deleted",
+      "inserted",
+      "tag",
+      "constant",
+      "number",
+      "string",
+      "attrName",
+      "builtin",
+      "operator",
+      "variable",
+      "attrValue",
+      "keyword",
+      "function",
+      "className",
+      "regex",
+    ]);
+    const allowedWallpaperSurfaces = new Set(["home", "chat", "chatColumn"]);
+
+    const relLum = (hex) => {
+      const h = hex.slice(1);
+      const lin = (c) => {
+        const v = c / 255;
+        return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+      };
+      return (
+        0.2126 * lin(Number.parseInt(h.slice(0, 2), 16)) +
+        0.7152 * lin(Number.parseInt(h.slice(2, 4), 16)) +
+        0.0722 * lin(Number.parseInt(h.slice(4, 6), 16))
+      );
+    };
+    const contrast = (a, b) => {
+      const l1 = relLum(a);
+      const l2 = relLum(b);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    for (const themeName of ["editorial-ink", "midnight-ocean", "lantern-valley"]) {
+      const installedDir = path.join(homeDir, ".gemini", "config", "plugins", themeName);
+      assert.equal(existsSync(path.join(installedDir, ".agent-kit-theme")), true);
+
+      const manifest = JSON.parse(readFileSync(path.join(installedDir, "plugin.json"), "utf8"));
+      assert.equal(manifest.name, themeName);
+      for (const k of Object.keys(manifest)) {
+        assert.equal(allowedManifestKeys.has(k), true, `unexpected manifest key ${k}`);
+      }
+      assert.equal(existsSync(path.join(installedDir, manifest.logo)), true);
+
+      const seenIds = new Set();
+      let sharedLabel = null;
+      for (const mode of ["dark", "light"]) {
+        const themeFile = path.join(installedDir, "themes", `${themeName}-${mode}.json`);
+        const raw = readFileSync(themeFile, "utf8");
+        assert.equal(Buffer.byteLength(raw, "utf8") <= 65536, true);
+        const t = JSON.parse(raw);
+        assert.equal(t.id, `${themeName}-${mode}`);
+        assert.equal(seenIds.has(t.id), false);
+        seenIds.add(t.id);
+        assert.equal(t.mode, mode);
+        assert.equal(typeof t.label === "string" && t.label.length > 0, true);
+        if (sharedLabel === null) sharedLabel = t.label;
+        assert.equal(t.label, sharedLabel, `${themeName} dark/light labels must match for paired preset switching`);
+        assert.equal(reservedBoth.has(t.label), false);
+        assert.equal((mode === "light" ? reservedLight : reservedDark).has(t.label), false);
+
+        for (const [sk, sv] of Object.entries(t.seeds)) {
+          if (coreSeeds.has(sk)) {
+            assert.match(sv, /^#[0-9a-fA-F]{6}$/);
+          } else {
+            assert.equal(allowedExtraSeeds.has(sk), true, `unexpected seed ${sk}`);
+            assert.match(sv, /^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/);
+          }
+        }
+        assert.equal(contrast(t.seeds.foreground, t.seeds.background) >= 4.5, true);
+        assert.equal(contrast(t.seeds.foreground, t.seeds.card) >= 4.5, true);
+        assert.equal(contrast(t.seeds.primaryForeground, t.seeds.primary) >= 4.5, true);
+        for (const tok of ["codeForeground", "link", "success", "warning", "error"]) {
+          assert.equal(contrast(t.seeds[tok], t.seeds.background) >= 4.5, true);
+          assert.equal(contrast(t.seeds[tok], t.seeds.card) >= 4.5, true);
+        }
+
+        for (const [xk, xv] of Object.entries(t.syntax)) {
+          assert.equal(allowedSyntax.has(xk), true, `unexpected syntax key ${xk}`);
+          assert.match(xv, /^#[0-9a-fA-F]{6}$/);
+          assert.equal(contrast(xv, t.seeds.background) >= 4.5, true, `${themeName}-${mode} syntax.${xk} < 4.5 on bg`);
+          assert.equal(contrast(xv, t.seeds.card) >= 4.5, true, `${themeName}-${mode} syntax.${xk} < 4.5 on card`);
+        }
+
+        for (const [surface, w] of Object.entries(t.wallpapers)) {
+          assert.equal(allowedWallpaperSurfaces.has(surface), true, `unexpected wallpaper surface ${surface}`);
+          assert.equal(w.rendering === "auto" || w.rendering === "pixelated", true);
+          assert.equal(typeof w.opacity === "number" && w.opacity > 0 && w.opacity <= 1, true);
+          const assetPath = path.resolve(installedDir, w.src);
+          assert.equal(assetPath.startsWith(`${path.resolve(installedDir)}${path.sep}`), true);
+          const svg = readFileSync(assetPath, "utf8");
+          assert.equal(Buffer.byteLength(svg, "utf8") <= 524288, true);
+          assert.equal(svg.includes("<!DOCTYPE") || svg.includes("<!ENTITY") || /<script/i.test(svg), false);
+          assert.match(svg, /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?animation:\s*none[\s\S]*?\}/);
+
+          // Parse strict XML and verify zero degenerate horizontal/vertical <line> elements use objectBoundingBox gradients
+          const xmlCheck = spawnSync(
+            "python3",
+            [
+              "-c",
+              `import re, sys, xml.etree.ElementTree as ET
+NS = "{http://www.w3.org/2000/svg}"
+root = ET.parse(sys.argv[1]).getroot()
+assert root.tag == f"{NS}svg", root.tag
+grads = {el.attrib["id"]: el.attrib.get("gradientUnits", "objectBoundingBox") for el in root.iter() if "id" in el.attrib and el.tag.endswith("Gradient")}
+for ln in root.iter(f"{NS}line"):
+    st = ln.attrib.get("stroke", "")
+    m = re.match(r"^url\\(#([^)]+)\\)$", st)
+    if m and (ln.attrib.get("x1") == ln.attrib.get("x2") or ln.attrib.get("y1") == ln.attrib.get("y2")):
+        assert grads.get(m.group(1)) == "userSpaceOnUse", f"degenerate line uses objectBoundingBox gradient {m.group(1)}"`,
+              assetPath,
+            ],
+            { encoding: "utf8" }
+          );
+          assert.equal(xmlCheck.status, 0, `${assetPath}: ${xmlCheck.stderr}`);
+        }
+      }
+    }
+    assert.equal(existsSync(path.join(otherPlugin, "plugin.json")), true);
+
+    // Re-running stamped agent-kit themes updates cleanly and remains idempotent
+    const run2 = spawnSync("sh", [path.join(kitDir, "install.sh"), "--antigravity", "--no-pull", "--offline", "--no-hygiene"], {
+      encoding: "utf8",
+      env: noAgyEnv,
+    });
+    assert.equal(run2.status, 0, run2.stdout + run2.stderr);
+
+    // Any unstamped pre-existing plugin (even with identical initial files) is preserved and NEVER claimed
+    const collidingDir = path.join(homeDir, ".gemini", "config", "plugins", "editorial-ink");
+    rmSync(path.join(collidingDir, ".agent-kit-theme"));
+    writeFileSync(path.join(collidingDir, "user-note.txt"), "keep-me\n");
+
+    const runPreserve = spawnSync(
+      "sh",
+      [path.join(kitDir, "install.sh"), "--antigravity", "--no-pull", "--offline", "--no-hygiene"],
+      { encoding: "utf8", env: noAgyEnv }
+    );
+    assert.equal(runPreserve.status, 0, runPreserve.stdout + runPreserve.stderr);
+    assert.equal(readFileSync(path.join(collidingDir, "user-note.txt"), "utf8"), "keep-me\n");
+    assert.equal(existsSync(path.join(collidingDir, ".agent-kit-theme")), false);
+
+    // Test agy CLI path specifically inside install_antigravity_themes (succeeds on pstack, succeeds then fails on themes)
+    const fakeBin = path.join(root, "fake-bin");
+    mkdirSync(fakeBin, { recursive: true });
+    const fakeAgy = path.join(fakeBin, "agy");
+    writeFileSync(
+      fakeAgy,
+      `#!/bin/sh
+if [ "$1" = "plugin" ] && [ "$2" = "install" ]; then
+  target="$3"
+  name="$(basename "$target")"
+  if [ "$name" = "kit" ]; then
+    mkdir -p "$HOME/.gemini/config/plugins/pstack/rules"
+    cp "$target/plugin.json" "$HOME/.gemini/config/plugins/pstack/plugin.json"
+    exit 0
+  fi
+  if [ "\${FAKE_AGY_FAIL_THEME:-0}" = "1" ]; then
+    exit 1
+  fi
+  mkdir -p "$HOME/.gemini/config/plugins/$name"
+  cp -R "$target"/. "$HOME/.gemini/config/plugins/$name"/
+  exit 0
+fi
+exit 1
+`,
+      { mode: 0o755 }
+    );
+
+    const agyEnv = { ...noAgyEnv, PATH: `${fakeBin}:/usr/bin:/bin:/usr/sbin:/sbin` };
+    const runAgyOk = spawnSync(
+      "sh",
+      [path.join(kitDir, "install.sh"), "--antigravity", "--no-pull", "--offline", "--no-hygiene"],
+      { encoding: "utf8", env: agyEnv }
+    );
+    assert.equal(runAgyOk.status, 0, runAgyOk.stdout + runAgyOk.stderr);
+    assert.equal(existsSync(path.join(homeDir, ".gemini", "config", "plugins", "midnight-ocean", ".agent-kit-theme")), true);
+
+    const runFailAgy = spawnSync(
+      "sh",
+      [path.join(kitDir, "install.sh"), "--antigravity", "--no-pull", "--offline", "--no-hygiene"],
+      {
+        encoding: "utf8",
+        env: { ...agyEnv, FAKE_AGY_FAIL_THEME: "1" },
+      }
+    );
+    assert.notEqual(runFailAgy.status, 0);
+
+    // Incomplete checkout (empty src, non-image src, or missing required bundle) fails upfront before touching any theme
+    const lanternStamp = path.join(homeDir, ".gemini", "config", "plugins", "lantern-valley", ".agent-kit-theme");
+    writeFileSync(lanternStamp, "sentinel-before-incomplete\n");
+    rmSync(path.join(kitDir, "antigravity-themes", "midnight-ocean", "plugin.json"));
+    const runIncomplete = spawnSync(
+      "sh",
+      [path.join(kitDir, "install.sh"), "--antigravity", "--no-pull", "--offline", "--no-hygiene"],
+      { encoding: "utf8", env: noAgyEnv }
+    );
+    assert.notEqual(runIncomplete.status, 0);
+    assert.equal(readFileSync(lanternStamp, "utf8"), "sentinel-before-incomplete\n");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
