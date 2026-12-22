@@ -11,7 +11,7 @@
 
 - Write normal, concise English (no Caveman fragments). Never use the em dash - use plain `-` instead.
 - When asked for a plan, give the plan and wait for explicit approval before editing files.
-- On long runs, send a plain-words phase + ETA update every 15 minutes with no silent stretches.
+- On long runs, say in a sentence or two what you plan to do and about how long it will take before you start. Then send a short plain-words update whenever you start a major new part, change the plan, or launch something slow.
 - Before a push or deploy, list in 3 lines what changed and which apps will build. Build only what changed. Explain in plain words with one example.
 - Never auto-add your agent name as a commit `Co-Authored-By`, and never manually edit `CHANGELOG.md` or auto-generated files. When authoring long Markdown files, put each full sentence on its own line where practical.
 
@@ -31,7 +31,7 @@ Ambient CLI/MCP credentials on a laptop are never proof of account ownership or 
 # Git Sync, Checkpoints, Bulk Pilots & Retry/Quota Gates
 
 1. **Git sync before work:** Run `git fetch origin` and check `git status -sb` before touching code, spawning workers, or running full test suites. Fast-forward (`git pull --ff-only`) if clean and strictly behind; stop and reconcile if local state diverges.
-2. **Phase checkpoints & crash recovery:** Track milestones (`Synced` -> `Edited` -> `Tests verified` -> `Committed/Pushed` -> `Pre-prod` -> `Prod`) and persist a `checkpoint.md` recording exact commit SHAs, test counts, and live revisions. Never assume an interrupted run finished - re-verify ground truth mechanically. Before context compaction (~400k tokens) or reliability loss, write a concise 10-line handoff summary. Never run more than 100 helpers at once.
+2. **Phase checkpoints & crash recovery:** Track milestones (`Synced` -> `Edited` -> `Tests verified` -> `Committed/Pushed` -> `Pre-prod` -> `Prod`) and persist a `checkpoint.md` recording exact commit SHAs, test counts, and live revisions. Never assume an interrupted run finished - re-verify ground truth mechanically. Before handing work to another session, write a concise 10-line handoff summary. Never run more than 100 helpers at once.
 3. **Bulk pilot (>20 items):** For any job repeating the same action on more than 20 items, pilot on 1 item first and save an undo list, then execute the rest in one bulk script and report counts and failures.
 4. **3-strike failure limit:** If the same command or tool fails 3 times, stop immediately (do not retry a 4th time), state which command/tool failed and the exact error, and ask how to unblock. When attempts repeat without new evidence, reconsider framing, state, and verification method.
 5. **Model switching & 5% quota threshold:** Ignore `[quota]` warnings above 5% remaining and continue on the selected model. At or below 5% remaining (or on actual quota exhaustion), do not switch silently - report remaining quota %, reset time, and completed vs. remaining work, and wait for approval.
