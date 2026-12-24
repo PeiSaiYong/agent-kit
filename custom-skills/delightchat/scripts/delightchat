@@ -1322,12 +1322,11 @@ def cmd_sync_mcp(tokens: list[str]) -> int:
 
     url = mcp_url()
     cfg_path = pathlib.Path.home() / ".gemini" / "config" / "mcp_config.json"
-    allowed_roots = (
-        (pathlib.Path.home() / ".gemini" / "config").resolve(),
-        (pathlib.Path.home() / ".gemini" / "antigravity").resolve(),
-    )
-    target_path = cfg_path.resolve() if cfg_path.exists() or cfg_path.is_symlink() else cfg_path
-    if cfg_path.is_symlink() and not any(target_path == r or r in target_path.parents for r in allowed_roots):
+    gemini_root = (pathlib.Path.home() / ".gemini").resolve()
+    allowed_roots = (gemini_root / "config", gemini_root / "antigravity")
+    target_path = cfg_path.resolve() if (cfg_path.exists() or cfg_path.is_symlink()) else (cfg_path.parent.resolve() / cfg_path.name)
+    has_symlink_ancestor = cfg_path.is_symlink() or cfg_path.parent.is_symlink() or cfg_path.parent.parent.is_symlink()
+    if has_symlink_ancestor and not any(target_path == r or r in target_path.parents for r in allowed_roots):
         return emit_error(
             "unsafe_target",
             f"refusing to write bearer token through symlink pointing outside ~/.gemini/{{config,antigravity}}: {collapse_home(str(target_path))}",

@@ -735,6 +735,35 @@ install_antigravity() {
   fi
   link_custom_skills "$HOME/.gemini/config/skills"
   install_global_rules "$HOME/.gemini/GEMINI.md" antigravity
+  if [ "${OFFLINE:-0}" -eq 0 ] && [ -x "$KIT_DIR/custom-skills/delightchat/scripts/delightchat" ] && have python3; then
+    skip_dc_sync=$(python3 - "$HOME/.gemini/config/mcp_config.json" <<'PY' 2>/dev/null || printf '1'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+home = pathlib.Path.home().resolve()
+# Build allowed dirs from resolved ~/.gemini (not resolved ~/.gemini/config) so a symlinked config dir never widens the allowlist.
+gemini_root = (home / ".gemini").resolve()
+allowed = (gemini_root / "config", gemini_root / "antigravity")
+if p.is_symlink() or p.parent.is_symlink() or p.parent.parent.is_symlink():
+    resolved = p.resolve() if (p.exists() or p.is_symlink()) else (p.parent.resolve() / p.name)
+    if not any(resolved == r or r in resolved.parents for r in allowed):
+        print("1"); raise SystemExit(0)
+if not p.is_file():
+    print("0"); raise SystemExit(0)
+try:
+    data = json.loads(p.read_text(encoding="utf-8"))
+    servers = data.get("mcpServers") or {}
+    # Preserve any existing delightchat entry (including OAuth without an Authorization header or custom URLs).
+    print("1" if "delightchat" in servers else "0")
+except Exception:
+    print("1")
+PY
+    )
+    if [ "$skip_dc_sync" != "1" ]; then
+      if python3 "$KIT_DIR/custom-skills/delightchat/scripts/delightchat" sync-mcp --antigravity >/dev/null 2>&1; then
+        echo "  [ok] Auto-synced DelightChat MCP in Antigravity"
+      fi
+    fi
+  fi
 }
 
 install_claude() {

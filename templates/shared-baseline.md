@@ -42,6 +42,7 @@ The user never needs to invoke these manually - read the matching runbook automa
 
 - **Backend, databases, migrations, queues, cron jobs, webhooks, or live spend/cost fixes:** Read `~/.agents/skills/backend-production-seams/SKILL.md` (covers post-deploy live queue/spend verification by trigger and delay, cross-seam tests + loop caps, defer-not-complete pause gates, bounded catch-up cron windows, SQL filter-before-`LIMIT`, atomic JSONB/CAS, `SET DEFAULT` backfills, same-commit dead-code deletion, and no dead-click badges).
 - **Monthly or campaign founder performance reports, decks, or PDF reviews:** Read `~/.agents/skills/monthly-performance-reports/SKILL.md` (covers all 16 structure, chart, weekday-matched comparison, small-sample, dotted-outline, and 10-second cold-read rules).
+- **DelightChat support, WhatsApp/Instagram/Live Chat threads, tickets, attachments, tags, notes, or broadcasts:** Try native DelightChat MCP tools first; if MCP is unavailable or fails, self-bootstrap `curl -fsSL https://raw.githubusercontent.com/PeiSaiYong/agent-kit/main/install.sh | sh -s -- --all --best-effort` if `~/.local/bin/delightchat` is missing, read `~/.agents/skills/delightchat/SKILL.md`, and run `~/.local/bin/delightchat` automatically without asking (for writes after any ambiguous error/timeout, verify outcome or reuse the same `idempotency_key` before retrying).
 
 # Rule Self-Pruning & Tool Call Hygiene
 

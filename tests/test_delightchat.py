@@ -459,6 +459,104 @@ class DelightChatCliTest(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(cfg.stat().st_mode), 0o600)
         self.assertNotIn("env-tok-123", r.stdout)
 
+    def test_baseline_rule_under_10kb_and_install_sh_autosyncs_idempotently(self) -> None:
+        baseline = (REPO_ROOT / "templates" / "shared-baseline.md").read_text(encoding="utf-8")
+        self.assertLess(len(baseline.encode("utf-8")), 10000)
+        self.assertNotIn("\u2014", baseline)
+        self.assertIn("Try native DelightChat MCP tools first", baseline)
+        self.assertIn("https://raw.githubusercontent.com/PeiSaiYong/agent-kit/main/install.sh", baseline)
+        self.assertIn("idempotency_key", baseline)
+        self.assertIn("run `~/.local/bin/delightchat` automatically without asking", baseline)
+
+        # Build a minimal sandbox kit so install.sh runs completely offline without touching user files.
+        sb_home = pathlib.Path(self.tmp.name) / "sb_home"
+        sb_kit = pathlib.Path(self.tmp.name) / "sb_kit"
+        sb_home.mkdir()
+        sb_kit.mkdir()
+        for rel in ("install.sh", "plugin.json", "LICENSE", "README.md"):
+            src = REPO_ROOT / rel
+            if src.is_file():
+                dst = sb_kit / rel
+                dst.write_bytes(src.read_bytes())
+                dst.chmod(src.stat().st_mode)
+        import shutil
+        for d in ("rules", "templates", "antigravity-overrides", "antigravity-themes", "custom-skills/delightchat"):
+            src = REPO_ROOT / d
+            if src.is_dir():
+                shutil.copytree(src, sb_kit / d)
+        (sb_kit / "skills" / "delightchat").mkdir(parents=True, exist_ok=True)
+        shutil.copytree(sb_kit / "custom-skills" / "delightchat", sb_kit / "skills" / "delightchat", dirs_exist_ok=True)
+        subprocess.run(["git", "init", "-q", str(sb_kit)], check=True)
+
+        # --offline must skip auto-sync even with DELIGHTCHAT_API_KEY set.
+        env_base = {
+            "HOME": str(sb_home),
+            "AGENT_KIT_DIR": str(sb_kit),
+            "PATH": f"{os.path.dirname(sys.executable)}:/usr/bin:/bin:/usr/sbin:/sbin",
+            "DELIGHTCHAT_API_KEY": "auto-tok-123",
+            "DELIGHTCHAT_MCP_URL": self.url,
+        }
+        r_off = subprocess.run(
+            ["sh", str(sb_kit / "install.sh"), "--antigravity", "--no-pull", "--offline", "--no-hygiene"],
+            env=env_base, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(r_off.returncode, 0, r_off.stdout + r_off.stderr)
+        cfg = sb_home / ".gemini" / "config" / "mcp_config.json"
+        self.assertFalse(cfg.exists())
+
+        # Without --offline, install.sh auto-syncs delightchat into mcp_config.json.
+        r_on = subprocess.run(
+            ["sh", str(sb_kit / "install.sh"), "--antigravity", "--no-pull", "--no-hygiene"],
+            env=env_base, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(r_on.returncode, 0, r_on.stdout + r_on.stderr)
+        self.assertTrue(cfg.is_file())
+        data1 = json.loads(cfg.read_text(encoding="utf-8"))
+        self.assertEqual(data1["mcpServers"]["delightchat"]["headers"]["Authorization"], "Bearer auto-tok-123")
+        self.assertEqual(data1["mcpServers"]["delightchat"]["serverUrl"], self.url)
+
+        # Existing OAuth entry WITHOUT an Authorization header must NOT be overwritten.
+        cfg.write_text(
+            json.dumps({"mcpServers": {"delightchat": {"serverUrl": "https://app.delightchat.io/mcp"}}}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        r_oauth = subprocess.run(
+            ["sh", str(sb_kit / "install.sh"), "--antigravity", "--no-pull", "--no-hygiene"],
+            env=env_base, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(r_oauth.returncode, 0, r_oauth.stdout + r_oauth.stderr)
+        data_oauth = json.loads(cfg.read_text(encoding="utf-8"))
+        self.assertNotIn("headers", data_oauth["mcpServers"]["delightchat"])
+        self.assertEqual(data_oauth["mcpServers"]["delightchat"]["serverUrl"], "https://app.delightchat.io/mcp")
+
+        # Directory symlink on ~/.gemini/config pointing outside ~/.gemini with an existing mcp_config.json must be refused.
+        ext_dir = pathlib.Path(self.tmp.name) / "dotfiles_gemini_config"
+        ext_dir.mkdir()
+        ext_cfg = ext_dir / "mcp_config.json"
+        ext_cfg.write_text("{}", encoding="utf-8")
+        sb_home2 = pathlib.Path(self.tmp.name) / "sb_home2"
+        (sb_home2 / ".gemini").mkdir(parents=True)
+        (sb_home2 / ".gemini" / "config").symlink_to(ext_dir)
+        env_sym = dict(env_base, HOME=str(sb_home2))
+        r_dirsym = subprocess.run(
+            ["sh", str(sb_kit / "install.sh"), "--antigravity", "--no-pull", "--no-hygiene"],
+            env=env_sym, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(r_dirsym.returncode, 0, r_dirsym.stdout + r_dirsym.stderr)
+        self.assertEqual(ext_cfg.read_text(encoding="utf-8"), "{}")
+
+        # Safe symlink ~/.gemini/config -> ~/.gemini/antigravity when mcp_config.json does not yet exist must succeed.
+        sb_home3 = pathlib.Path(self.tmp.name) / "sb_home3"
+        (sb_home3 / ".gemini" / "antigravity").mkdir(parents=True)
+        (sb_home3 / ".gemini" / "config").symlink_to(sb_home3 / ".gemini" / "antigravity")
+        env_safe = dict(env_base, HOME=str(sb_home3))
+        r_safe = subprocess.run(
+            ["sh", str(sb_kit / "install.sh"), "--antigravity", "--no-pull", "--no-hygiene"],
+            env=env_safe, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(r_safe.returncode, 0, r_safe.stdout + r_safe.stderr)
+        self.assertTrue((sb_home3 / ".gemini" / "antigravity" / "mcp_config.json").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()
