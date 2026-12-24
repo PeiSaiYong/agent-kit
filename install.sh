@@ -772,6 +772,10 @@ install_custom_bins() {
     ln -sf "$KIT_DIR/scripts/ak-skill.mjs" "$HOME/.local/bin/ak-skill"
     echo "  [ok] Linked CLI helper: $HOME/.local/bin/ak-skill"
   fi
+  if [ -x "$KIT_DIR/custom-skills/delightchat/scripts/delightchat" ]; then
+    ln -sf "$KIT_DIR/custom-skills/delightchat/scripts/delightchat" "$HOME/.local/bin/delightchat"
+    echo "  [ok] Linked CLI helper: $HOME/.local/bin/delightchat"
+  fi
 }
 
 install_codex() {

@@ -1,0 +1,1447 @@
+#!/usr/bin/env python3
+"""AXI TOON CLI fallback for DelightChat (MCP-first, API-CLI-fallback).
+
+Talks directly to DelightChat's stateless Streamable HTTP MCP endpoint
+(default https://app.delightchat.io/mcp) using Python 3 stdlib only, exposing
+all 44 DelightChat support and marketing tools when native MCP tools are
+unavailable, disconnected, or failing.
+
+Credential resolution order (never prints or logs secret values):
+  1. DELIGHTCHAT_API_KEY env var
+  2. Cached GCP Secret Manager key at ~/.cache/delightchat-cli/token.json (0600,
+     900s TTL) populated via `gcloud secrets versions access latest`
+     (evicted and re-fetched once on HTTP 401)
+"""
+
+from __future__ import annotations
+
+import decimal
+import http.client
+import json
+import math
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from typing import Any
+
+DEFAULT_MCP_URL = "https://app.delightchat.io/mcp"
+DEFAULT_GCP_PROJECT = "nesuto-kitchen"
+DEFAULT_GCP_SECRET = "delightchat-api-key"
+CACHE_TTL_SECONDS = 900
+DEFAULT_TRUNCATE_CHARS = 1000
+HTTP_TIMEOUT_SECONDS = 25
+GCLOUD_TIMEOUT_SECONDS = 10
+
+UNQUOTED_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
+NUMERIC_LIKE_RE = re.compile(r"^[+-]?[0-9]+(?:\.[0-9]+)?(?:e[+-]?[0-9]+)?$", re.I)
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+DEFAULT_TICKET_FIELDS = ("ticket_id", "ref", "status", "customer_name", "channel_name", "last_message_at")
+
+
+# --- Path & Credential Helpers ---
+
+def collapse_home(path_str: str) -> str:
+    home = str(pathlib.Path.home())
+    if path_str == home:
+        return "~"
+    if path_str.startswith(home + os.sep):
+        return "~" + path_str[len(home):]
+    return path_str
+
+
+def cli_bin_display() -> str:
+    argv0 = sys.argv[0] if sys.argv else "delightchat"
+    try:
+        resolved = str(pathlib.Path(argv0).expanduser().resolve())
+        # Keep the ~/.local/bin/delightchat path when invoked via that symlink.
+        local_bin = pathlib.Path.home() / ".local" / "bin" / "delightchat"
+        if pathlib.Path(argv0).expanduser().absolute() == local_bin.absolute():
+            return collapse_home(str(local_bin))
+        return collapse_home(resolved)
+    except OSError:
+        return collapse_home(argv0)
+
+
+def strip_bearer(raw: str) -> str:
+    val = (raw or "").strip()
+    if val.lower().startswith("bearer "):
+        val = val[7:].strip()
+    return val
+
+
+def cache_file_path() -> pathlib.Path:
+    return pathlib.Path.home() / ".cache" / "delightchat-cli" / "token.json"
+
+
+def mcp_url() -> str:
+    raw = (os.environ.get("DELIGHTCHAT_MCP_URL") or DEFAULT_MCP_URL).strip()
+    parsed = urllib.parse.urlparse(raw)
+    host = (parsed.hostname or "").lower()
+    is_loopback = host in ("127.0.0.1", "localhost", "::1")
+    if parsed.scheme == "https" or (parsed.scheme == "http" and is_loopback):
+        return raw
+    raise McpClientError(
+        "invalid_config",
+        "DELIGHTCHAT_MCP_URL must use https:// (http:// is allowed only for localhost/127.0.0.1)",
+    )
+
+
+def gcp_project() -> str:
+    return (os.environ.get("DELIGHTCHAT_GCP_PROJECT") or DEFAULT_GCP_PROJECT).strip()
+
+
+def gcp_secret() -> str:
+    return (os.environ.get("DELIGHTCHAT_GCP_SECRET") or DEFAULT_GCP_SECRET).strip()
+
+
+def read_cached_gcp_token() -> str | None:
+    p = cache_file_path()
+    if not p.is_file():
+        return None
+    try:
+        payload = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            return None
+        token = strip_bearer(str(payload.get("token") or ""))
+        ts = float(payload.get("fetched_at") or 0)
+        proj = str(payload.get("project") or "")
+        sec = str(payload.get("secret") or "")
+        if not token or proj != gcp_project() or sec != gcp_secret():
+            return None
+        if time.time() - ts >= CACHE_TTL_SECONDS:
+            return None
+        return token
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        return None
+
+
+def write_cached_gcp_token(token: str) -> None:
+    p = cache_file_path()
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        os.chmod(p.parent, 0o700)
+        fd, tmp_name = tempfile.mkstemp(prefix=".tok-", dir=str(p.parent))
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(
+                    {
+                        "token": token,
+                        "fetched_at": time.time(),
+                        "project": gcp_project(),
+                        "secret": gcp_secret(),
+                    },
+                    fh,
+                )
+            os.replace(tmp_name, p)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+    except OSError:
+        # Caching is best-effort; callers still proceed with the fetched token.
+        pass
+
+
+def clear_cached_gcp_token() -> None:
+    try:
+        cache_file_path().unlink()
+    except OSError:
+        pass
+
+
+def fetch_token_from_gcloud() -> str | None:
+    gcloud_bin = shutil.which("gcloud")
+    if not gcloud_bin:
+        return None
+    try:
+        proc = subprocess.run(
+            [
+                gcloud_bin,
+                "secrets",
+                "versions",
+                "access",
+                "latest",
+                f"--secret={gcp_secret()}",
+                f"--project={gcp_project()}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=GCLOUD_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    token = strip_bearer(proc.stdout)
+    if not token:
+        return None
+    write_cached_gcp_token(token)
+    return token
+
+
+def resolve_token(force_refresh_gcp: bool = False) -> tuple[str | None, str]:
+    env_tok = strip_bearer(os.environ.get("DELIGHTCHAT_API_KEY") or "")
+    if env_tok:
+        return env_tok, "env"
+
+    if not force_refresh_gcp:
+        cached = read_cached_gcp_token()
+        if cached:
+            return cached, "gcp_cache"
+
+    gcloud_tok = fetch_token_from_gcloud()
+    if gcloud_tok:
+        return gcloud_tok, "gcp"
+
+    return None, "none"
+
+
+# --- TOON v4.1 Encoder ---
+
+def escape_toon_string(s: str) -> str:
+    out: list[str] = ['"']
+    for ch in s:
+        code = ord(ch)
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == '"':
+            out.append('\\"')
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        elif code < 0x20:
+            out.append(f"\\u{code:04x}")
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+
+def encode_key(k: str) -> str:
+    if UNQUOTED_KEY_RE.match(k):
+        return k
+    return escape_toon_string(k)
+
+
+def format_number(n: int | float) -> str:
+    if isinstance(n, bool):
+        return "true" if n else "false"
+    if isinstance(n, int):
+        return str(n)
+    if not math.isfinite(n):
+        return "null"
+    if n == 0.0:
+        return "0"
+    abs_n = abs(n)
+    if 1e-6 <= abs_n < 1e21:
+        # Use repr(n) (shortest exact round-trip representation) rather than .15g.
+        text = format(decimal.Decimal(repr(n)), "f")
+        if "." in text:
+            text = text.rstrip("0").rstrip(".")
+        return "0" if text == "-0" else text
+    s = repr(n).lower()
+    if "e" in s:
+        mant, exp = s.split("e", 1)
+        if "." in mant:
+            mant = mant.rstrip("0").rstrip(".")
+        if not exp.startswith(("+", "-")):
+            exp = "+" + exp
+        return f"{mant}e{exp}"
+    return s
+
+
+def needs_quoting(s: str, delimiter: str = ",") -> bool:
+    if s == "":
+        return True
+    if s[0] in (" ", "\t") or s[-1] in (" ", "\t"):
+        return True
+    if s in ("true", "false", "null"):
+        return True
+    if s[0] in ("-", "#"):
+        return True
+    if NUMERIC_LIKE_RE.match(s):
+        return True
+    for ch in s:
+        if ch in (":", '"', "\\", "[", "]", "{", "}", delimiter) or ord(ch) < 0x20:
+            return True
+    return False
+
+
+def encode_primitive(v: Any, delimiter: str = ",") -> str:
+    if v is None:
+        return "null"
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return format_number(v)
+    s = str(v)
+    if needs_quoting(s, delimiter):
+        return escape_toon_string(s)
+    return s
+
+
+def is_primitive(v: Any) -> bool:
+    return v is None or isinstance(v, (bool, int, float, str))
+
+
+def is_tabular_array(arr: list[Any]) -> tuple[bool, list[str]]:
+    if not arr:
+        return False, []
+    first = arr[0]
+    if not isinstance(first, dict) or not first:
+        return False, []
+    fields = list(first.keys())
+    field_set = set(fields)
+    for item in arr:
+        if not isinstance(item, dict) or not item or set(item.keys()) != field_set:
+            return False, []
+        if not all(is_primitive(item[k]) for k in fields):
+            return False, []
+    return True, fields
+
+
+def encode_toon_lines(val: Any, depth: int = 0) -> list[str]:
+    indent = "  " * depth
+    if is_primitive(val):
+        return [f"{indent}{encode_primitive(val)}"]
+    if isinstance(val, list):
+        return encode_array_lines(None, val, depth)
+    if isinstance(val, dict):
+        lines: list[str] = []
+        for k, v in val.items():
+            ek = encode_key(str(k))
+            if is_primitive(v):
+                lines.append(f"{indent}{ek}: {encode_primitive(v)}")
+            elif isinstance(v, list):
+                lines.extend(encode_array_lines(ek, v, depth))
+            elif isinstance(v, dict):
+                if not v:
+                    lines.append(f"{indent}{ek}:")
+                else:
+                    lines.append(f"{indent}{ek}:")
+                    lines.extend(encode_toon_lines(v, depth + 1))
+            else:
+                lines.append(f"{indent}{ek}: {encode_primitive(str(v))}")
+        return lines
+    return [f"{indent}{encode_primitive(str(val))}"]
+
+
+def encode_array_lines(key: str | None, arr: list[Any], depth: int) -> list[str]:
+    indent = "  " * depth
+    if not arr:
+        return [f"{indent}{key}: []" if key is not None else f"{indent}[]"]
+
+    prefix = f"{key}" if key is not None else ""
+    if all(is_primitive(x) for x in arr):
+        joined = ",".join(encode_primitive(x, ",") for x in arr)
+        return [f"{indent}{prefix}[{len(arr)}]: {joined}"]
+
+    tab, fields = is_tabular_array(arr)
+    if tab:
+        field_hdr = ",".join(encode_key(f) for f in fields)
+        out = [f"{indent}{prefix}[{len(arr)}]{{{field_hdr}}}:"]
+        row_indent = "  " * (depth + 1)
+        for item in arr:
+            out.append(row_indent + ",".join(encode_primitive(item[f], ",") for f in fields))
+        return out
+
+    out = [f"{indent}{prefix}[{len(arr)}]:"]
+    item_indent = "  " * (depth + 1)
+    for item in arr:
+        if is_primitive(item):
+            out.append(f"{item_indent}- {encode_primitive(item)}")
+        elif isinstance(item, list):
+            if not item:
+                out.append(f"{item_indent}- [0]:")
+            elif all(is_primitive(x) for x in item):
+                joined = ",".join(encode_primitive(x, ",") for x in item)
+                out.append(f"{item_indent}- [{len(item)}]: {joined}")
+            else:
+                out.append(f"{item_indent}- [{len(item)}]:")
+                sub = encode_array_lines(None, item, depth + 2)
+                out.extend(sub[1:])
+        elif isinstance(item, dict):
+            if not item:
+                out.append(f"{item_indent}-")
+            else:
+                items_list = list(item.items())
+                fk, fv = items_list[0]
+                efk = encode_key(str(fk))
+                if is_primitive(fv):
+                    out.append(f"{item_indent}- {efk}: {encode_primitive(fv)}")
+                elif isinstance(fv, list):
+                    if not fv:
+                        out.append(f"{item_indent}- {efk}: []")
+                    elif all(is_primitive(x) for x in fv):
+                        joined = ",".join(encode_primitive(x, ",") for x in fv)
+                        out.append(f"{item_indent}- {efk}[{len(fv)}]: {joined}")
+                    else:
+                        tab_fv, fv_fields = is_tabular_array(fv)
+                        if tab_fv:
+                            sub_lines = encode_array_lines(efk, fv, depth + 2)
+                            # Place header on the hyphen line and rows at depth + 3 (per TOON §10).
+                            out.append(f"{item_indent}- {sub_lines[0].lstrip()}")
+                            out.extend(sub_lines[1:])
+                        else:
+                            out.append(f"{item_indent}- {efk}[{len(fv)}]:")
+                            sub = encode_array_lines(None, fv, depth + 2)
+                            out.extend(sub[1:])
+                elif isinstance(fv, dict):
+                    out.append(f"{item_indent}- {efk}:")
+                    if fv:
+                        out.extend(encode_toon_lines(fv, depth + 3))
+                else:
+                    out.append(f"{item_indent}- {efk}: {encode_primitive(str(fv))}")
+                for k, v in items_list[1:]:
+                    out.extend(encode_toon_lines({k: v}, depth + 2))
+    return out
+
+
+def encode_toon(val: Any) -> str:
+    if isinstance(val, dict) and not val:
+        return ""
+    return "\n".join(encode_toon_lines(val, 0))
+
+
+def truncate_data(val: Any, limit: int) -> tuple[Any, bool]:
+    truncated = False
+
+    def walk(node: Any) -> Any:
+        nonlocal truncated
+        if isinstance(node, str):
+            if len(node) > limit:
+                truncated = True
+                return f"{node[:limit]}... (truncated, {len(node)} chars total)"
+            return node
+        if isinstance(node, list):
+            return [walk(x) for x in node]
+        if isinstance(node, dict):
+            return {k: walk(v) for k, v in node.items()}
+        return node
+
+    return walk(val), truncated
+
+
+# --- Output Helpers ---
+
+def emit_data(
+    payload: dict[str, Any],
+    *,
+    as_json: bool = False,
+    full: bool = False,
+    full_hint: str | None = None,
+    help_hints: list[str] | None = None,
+) -> int:
+    if as_json:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return 0
+    truncated = False
+    view = payload
+    if not full:
+        view, truncated = truncate_data(payload, DEFAULT_TRUNCATE_CHARS)
+    out = dict(view)
+    hints = list(help_hints or [])
+    if truncated and full_hint:
+        hints.append(full_hint)
+    if hints:
+        out["help"] = hints
+    text = encode_toon(out)
+    if text:
+        print(text)
+    return 0
+
+
+def emit_error(code: str, message: str, help_text: str | None = None, exit_code: int = 1, as_json: bool = False) -> int:
+    if as_json:
+        obj: dict[str, Any] = {"error": code, "message": message}
+        if help_text:
+            obj["help"] = help_text
+        print(json.dumps(obj, indent=2, ensure_ascii=False))
+        return exit_code
+    print(f"error: {code}: {message}")
+    if help_text:
+        for line in help_text.splitlines():
+            print(line)
+    return exit_code
+
+
+# --- MCP HTTP Client ---
+
+class McpClientError(Exception):
+    def __init__(self, code: str, message: str, status: int | None = None, details: Any = None):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status = status
+        self.details = details
+
+
+def parse_mcp_response(raw_body: str, expected_id: int = 1) -> dict[str, Any]:
+    def is_matching(obj: Any) -> bool:
+        if not isinstance(obj, dict) or ("result" not in obj and "error" not in obj):
+            return False
+        if obj.get("id") == expected_id:
+            return True
+        return "error" in obj and obj.get("id") is None
+
+    stripped = raw_body.strip()
+    if stripped.startswith("{"):
+        try:
+            obj = json.loads(stripped)
+        except json.JSONDecodeError:
+            raise McpClientError("invalid_response", "server returned malformed JSON") from None
+        if is_matching(obj):
+            return obj
+        raise McpClientError("invalid_response", "server returned a JSON-RPC payload with mismatched id or missing result")
+
+    data_lines: list[str] = []
+    for raw_line in raw_body.splitlines() + [""]:
+        line = raw_line.rstrip("\r")
+        if line.startswith("data:"):
+            data_lines.append(line[5:].lstrip(" "))
+        elif line == "" and data_lines:
+            chunk = "\n".join(data_lines).strip()
+            data_lines = []
+            if chunk.startswith("{"):
+                try:
+                    obj = json.loads(chunk)
+                except json.JSONDecodeError:
+                    continue
+                if is_matching(obj):
+                    return obj
+    raise McpClientError("invalid_response", "server returned no matching JSON-RPC response")
+
+
+def mcp_request_once(token: str, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    body = json.dumps({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": method,
+        "params": params if params is not None else {},
+    }).encode("utf-8")
+    target_url = mcp_url()
+    req = urllib.request.Request(
+        target_url,
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "User-Agent": "delightchat-axi/1.0",
+            "Authorization": f"Bearer {token}",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_SECONDS) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+            return parse_mcp_response(raw)
+    except urllib.error.HTTPError as exc:
+        err_raw = exc.read().decode("utf-8", "replace")
+        err_code = f"http_{exc.code}"
+        err_msg = f"HTTP {exc.code} from DelightChat"
+        try:
+            parsed = json.loads(err_raw)
+            if isinstance(parsed, dict):
+                if isinstance(parsed.get("error"), dict):
+                    err_code = str(parsed["error"].get("code") or err_code)
+                    err_msg = str(parsed["error"].get("message") or err_msg)
+                else:
+                    err_code = str(parsed.get("code") or parsed.get("error") or err_code)
+                    err_msg = str(parsed.get("message") or parsed.get("error_description") or err_msg)
+        except json.JSONDecodeError:
+            pass
+        raise McpClientError(err_code, err_msg, status=exc.code) from None
+    except urllib.error.URLError as exc:
+        raise McpClientError("network_error", f"could not reach {target_url}: {exc.reason}") from None
+    except http.client.HTTPException as exc:
+        raise McpClientError("network_error", f"incomplete HTTP response from {target_url}: {type(exc).__name__}") from None
+    except TimeoutError:
+        raise McpClientError("timeout", f"request to {target_url} timed out after {HTTP_TIMEOUT_SECONDS}s") from None
+    except OSError as exc:
+        raise McpClientError("network_error", f"connection error talking to {target_url}: {type(exc).__name__}") from None
+
+
+def mcp_request(method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    token, source = resolve_token(force_refresh_gcp=False)
+    if not token:
+        raise McpClientError(
+            "missing_credentials",
+            f"no DelightChat API key found (checked DELIGHTCHAT_API_KEY and GCP secret {gcp_project()}/{gcp_secret()})",
+        )
+    try:
+        envelope = mcp_request_once(token, method, params)
+    except McpClientError as exc:
+        if exc.status == 401 and source == "gcp_cache":
+            # Clear cached token and try one fresh fetch from Secret Manager (handles rotation).
+            clear_cached_gcp_token()
+            refreshed, _ = resolve_token(force_refresh_gcp=True)
+            if refreshed and refreshed != token:
+                envelope = mcp_request_once(refreshed, method, params)
+            else:
+                raise
+        else:
+            raise
+
+    if "error" in envelope and envelope["error"]:
+        err = envelope["error"]
+        if isinstance(err, dict):
+            raise McpClientError(str(err.get("code") or "rpc_error"), str(err.get("message") or "RPC error"))
+        raise McpClientError("rpc_error", str(err))
+
+    return envelope.get("result") or {}
+
+
+def call_tool(name: str, arguments: dict[str, Any] | None = None) -> Any:
+    result = mcp_request("tools/call", {"name": name, "arguments": arguments or {}})
+    is_error = bool(result.get("isError"))
+    data: Any = None
+    if result.get("structuredContent") is not None:
+        data = result["structuredContent"]
+    else:
+        content = result.get("content") or []
+        texts = [c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text"]
+        if len(texts) == 1:
+            try:
+                data = json.loads(texts[0])
+            except json.JSONDecodeError:
+                data = {"text": texts[0]}
+        elif texts:
+            data = {"text": "\n".join(texts)}
+        else:
+            data = result
+
+    if is_error:
+        if isinstance(data, dict):
+            err_obj = data.get("error") if isinstance(data.get("error"), dict) else data
+            code = str(err_obj.get("code") or "tool_error")
+            msg = str(err_obj.get("message") or json.dumps(data, ensure_ascii=False))
+            raise McpClientError(code, msg, details=err_obj.get("details"))
+        raise McpClientError("tool_error", str(data))
+    return data
+
+
+# --- Argument Parsing ---
+
+COMMAND_HELP: dict[str, str] = {
+    "home": """usage: delightchat [--full] [--json]
+Shows live DelightChat inbox counts and next-step commands.
+Examples:
+  delightchat
+  delightchat --full
+  delightchat --json""",
+    "whoami": """usage: delightchat whoami [--json]
+Checks the DelightChat credential, scopes, account, expiry, and limits.
+Examples:
+  delightchat whoami
+  delightchat whoami --json""",
+    "counts": """usage: delightchat counts [--full] [--json]
+Gets live unassigned, assigned, and open-by-tag counts.
+Flags:
+  --full  include zero-count channels, agents, and tags
+  --json  emit raw JSON instead of TOON
+Examples:
+  delightchat counts
+  delightchat counts --full""",
+    "tickets": """usage: delightchat tickets [flags]
+Lists tickets, newest activity first (up to 50 per page).
+Flags:
+  --status LIST       comma-separated: open,assigned,closed (default: open,assigned)
+  --needs-reply       only unread tickets where the customer sent the last message
+  --days N            active within last N days (1-30; cannot combine with --start/--end)
+  --start YYYY-MM-DD  start date (requires --end)
+  --end YYYY-MM-DD    end date (requires --start)
+  --channel-ids LIST  comma-separated channel IDs
+  --assignee-id N     filter by agent ID
+  --tag-id N          filter by tag ID (requires <= 7 day range)
+  --timezone IANA     timezone name (e.g. Asia/Singapore)
+  --cursor STR        next_cursor from a previous response
+  --fields LIST       comma-separated item fields to display
+  --full              show all item fields without truncation
+  --json              emit raw JSON instead of TOON
+Examples:
+  delightchat tickets --needs-reply
+  delightchat tickets --status open --days 7
+  delightchat tickets --start 2026-12-01 --end 2026-12-07 --timezone Asia/Singapore""",
+    "ticket": """usage: delightchat ticket <ticket_or_ref> [--full] [--json]
+Fetches one ticket by number (123) or R ref (R456).
+Examples:
+  delightchat ticket 123
+  delightchat ticket R456 --json""",
+    "messages": """usage: delightchat messages <ticket_or_ref>... [--limit N] [--full] [--json]
+Reads newest messages (up to 20 per ticket) for 1 to 20 tickets.
+Flags:
+  --limit N  messages per ticket, 1 to 20 (default: 20)
+  --full     do not truncate long message bodies
+  --json     emit raw JSON instead of TOON
+Examples:
+  delightchat messages R456 --limit 10
+  delightchat messages 123 124 --full""",
+    "search": """usage: delightchat search <query> [--limit N] [--full] [--json]
+Searches customer message text for a keyword or phrase.
+Flags:
+  --limit N  max conversations to return, 1 to 200 (default: 50)
+  --full     do not truncate matching snippets
+  --json     emit raw JSON instead of TOON
+Examples:
+  delightchat search "refund"
+  delightchat search "delivery" --limit 20""",
+    "note": """usage: delightchat note <ticket_or_ref> --text <note> [--idempotency-key STR] [--json]
+Adds an internal team note (never sent to the customer).
+Flags:
+  --text STR             internal note body (required, 1-10000 chars)
+  --idempotency-key STR  safe retry key (auto-generated UUID4 if omitted)
+  --json                 emit raw JSON instead of TOON
+Examples:
+  delightchat note R456 --text "Checking with kitchen team"
+  delightchat note 123 --text "@[18908] Please review" --idempotency-key my-note-1""",
+    "tools": """usage: delightchat tools [--json]
+Lists all available DelightChat tools and 1-line summaries.
+Examples:
+  delightchat tools
+  delightchat tools --json""",
+    "schema": """usage: delightchat schema <tool_name> [--json]
+Prints full description and JSON Schema parameters for one tool.
+Examples:
+  delightchat schema add_tags
+  delightchat schema create_broadcast_draft --json""",
+    "call": """usage: delightchat call <tool_name> ['<json_object>'] [--arg KEY=VAL]... [--full] [--json]
+Invokes any of the 44 DelightChat tools directly.
+Flags:
+  --arg KEY=VAL  pass a field (values parse as JSON if valid, else string; repeatable)
+  --full         do not truncate long string outputs
+  --json         emit raw JSON instead of TOON
+Examples:
+  delightchat call list_channels
+  delightchat call add_tags '{"ticket":"123","tag_ids":[6464]}'
+  delightchat call set_ticket_status --arg ticket=123 --arg status=closed""",
+    "sync-mcp": """usage: delightchat sync-mcp [--antigravity] [--json]
+Registers https://app.delightchat.io/mcp with the cloud API key in Antigravity only.
+Leaves Claude Code, Codex, and Cursor MCP configs untouched.
+Examples:
+  delightchat sync-mcp
+  delightchat sync-mcp --antigravity""",
+}
+
+
+def parse_flags(
+    tokens: list[str],
+    *,
+    bool_flags: set[str],
+    value_flags: set[str],
+    multi_flags: set[str] | None = None,
+    cmd_name: str,
+) -> tuple[dict[str, Any], list[str], str | None]:
+    multi = multi_flags or set()
+    allowed = sorted(bool_flags | value_flags | multi | {"--help", "-h"})
+    parsed: dict[str, Any] = {k: [] for k in multi}
+    positionals: list[str] = []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--":
+            positionals.extend(tokens[i + 1:])
+            break
+        if tok in ("--help", "-h"):
+            parsed["--help"] = True
+            i += 1
+            continue
+        if tok.startswith("--"):
+            if "=" in tok:
+                flag, val = tok.split("=", 1)
+                if flag in bool_flags:
+                    if val.lower() not in ("true", "false"):
+                        return {}, [], f"invalid boolean for {flag}: {val}\nhelp: valid flags for `{cmd_name}`: {', '.join(allowed)}"
+                    parsed[flag] = val.lower() == "true"
+                elif flag in value_flags:
+                    parsed[flag] = val
+                elif flag in multi:
+                    parsed[flag].append(val)
+                else:
+                    return {}, [], f"unknown flag {flag} for `{cmd_name}`\nhelp: valid flags for `{cmd_name}`: {', '.join(allowed)}"
+                i += 1
+                continue
+            if tok in bool_flags:
+                parsed[tok] = True
+                i += 1
+                continue
+            if tok in value_flags or tok in multi:
+                if i + 1 >= len(tokens):
+                    return {}, [], f"flag {tok} requires a value\nhelp: valid flags for `{cmd_name}`: {', '.join(allowed)}"
+                val = tokens[i + 1]
+                if val in ("--help", "-h"):
+                    return {}, [], f"flag {tok} requires a value (use {tok}=--help for a literal value)\nhelp: valid flags for `{cmd_name}`: {', '.join(allowed)}"
+                if val.startswith("--") and val.split("=", 1)[0] in (bool_flags | value_flags | multi):
+                    return {}, [], f"flag {tok} requires a value before {val} (use {tok}={val} for a literal value)\nhelp: valid flags for `{cmd_name}`: {', '.join(allowed)}"
+                if tok in multi:
+                    parsed[tok].append(val)
+                else:
+                    parsed[tok] = val
+                i += 2
+                continue
+            return {}, [], f"unknown flag {tok} for `{cmd_name}`\nhelp: valid flags for `{cmd_name}`: {', '.join(allowed)}"
+        if tok.startswith("-") and len(tok) > 1 and not tok[1:].isdigit():
+            return {}, [], f"unknown flag {tok} for `{cmd_name}`\nhelp: valid flags for `{cmd_name}`: {', '.join(allowed)}"
+        positionals.append(tok)
+        i += 1
+    return parsed, positionals, None
+
+
+def parse_int_flag(raw: str, name: str, lo: int | None = None, hi: int | None = None) -> tuple[int | None, str | None]:
+    try:
+        v = int(raw)
+    except ValueError:
+        return None, f"{name} must be an integer, got {raw!r}"
+    if lo is not None and v < lo:
+        return None, f"{name} must be >= {lo}, got {v}"
+    if hi is not None and v > hi:
+        return None, f"{name} must be <= {hi}, got {v}"
+    return v, None
+
+
+def parse_int_list(raw: str, name: str) -> tuple[list[int] | None, str | None]:
+    parts = [p.strip() for p in raw.split(",") if p.strip()]
+    if not parts:
+        return None, f"{name} requires at least one integer"
+    out: list[int] = []
+    for p in parts:
+        try:
+            v = int(p)
+        except ValueError:
+            return None, f"{name} entry {p!r} is not an integer"
+        if v < 1:
+            return None, f"{name} entries must be >= 1, got {v}"
+        out.append(v)
+    return out, None
+
+
+def parse_arg_kv(raw: str) -> tuple[str, Any, str | None]:
+    if "=" not in raw:
+        return "", None, f"--arg expects KEY=VALUE, got {raw!r}"
+    k, v = raw.split("=", 1)
+    k = k.strip()
+    if not k:
+        return "", None, f"--arg key cannot be empty in {raw!r}"
+    if v != "":
+        try:
+            return k, json.loads(v), None
+        except json.JSONDecodeError:
+            pass
+    return k, v, None
+
+
+# --- View Shapers ---
+
+def shape_counts(data: Any, full: bool) -> dict[str, Any]:
+    counts = data.get("counts") if isinstance(data, dict) else None
+    if counts is None:
+        return {
+            "seeding": bool(data.get("seeding")) if isinstance(data, dict) else False,
+            "counts": None,
+        }
+    ch_all = counts.get("unassigned_by_channel") or []
+    ag_all = counts.get("assigned_by_agent")
+    tg_all = counts.get("open_by_tag")
+
+    unassigned_total = sum(int(x.get("count") or 0) for x in ch_all)
+    ch_rows = [
+        {"channel_id": x.get("channel_id"), "name": x.get("name"), "count": int(x.get("count") or 0)}
+        for x in ch_all
+        if full or int(x.get("count") or 0) > 0
+    ]
+    out: dict[str, Any] = {
+        "unassigned_total": unassigned_total,
+        "unassigned_by_channel": ch_rows if ch_rows else "0 unassigned tickets",
+    }
+    if ag_all is None:
+        out["assigned_by_agent"] = None
+    else:
+        ag_total = sum(int(x.get("count") or 0) for x in ag_all)
+        out["assigned_total"] = ag_total
+        ag_rows = [
+            {"agent_id": x.get("agent_id"), "name": x.get("name"), "count": int(x.get("count") or 0)}
+            for x in ag_all
+            if full or int(x.get("count") or 0) > 0
+        ]
+        out["assigned_by_agent"] = ag_rows if ag_rows else "0 assigned tickets"
+    if tg_all is None:
+        out["open_by_tag"] = None
+    else:
+        tg_rows = [
+            {"tag_id": x.get("tag_id"), "name": x.get("name"), "count": int(x.get("count") or 0)}
+            for x in tg_all
+            if full or int(x.get("count") or 0) > 0
+        ]
+        out["open_by_tag"] = tg_rows if tg_rows else "0 tagged open tickets"
+    if not full and isinstance(ch_all, list) and len(ch_rows) < len(ch_all):
+        out["hidden_zero_channels"] = len(ch_all) - len(ch_rows)
+    return out
+
+
+def project_ticket_item(item: dict[str, Any], fields: list[str] | None, full: bool) -> dict[str, Any]:
+    if full:
+        return item
+    if fields:
+        return {f: item.get(f) for f in fields}
+    # Use clean summary columns that actually exist in the API payload.
+    present = [f for f in DEFAULT_TICKET_FIELDS if f in item]
+    if "ticket_id" not in present and "id" in item:
+        present.insert(0, "id")
+    if "customer_name" not in present and isinstance(item.get("customer"), dict):
+        proj = {f: item.get(f) for f in present}
+        proj["customer"] = item["customer"].get("name")
+        if "channel" in item and isinstance(item["channel"], dict) and "channel_name" not in proj:
+            proj["channel"] = item["channel"].get("name")
+        return proj
+    if present:
+        proj = {f: item.get(f) for f in present}
+        if "unread_count" in item and item.get("unread_count"):
+            proj["unread_count"] = item["unread_count"]
+        return proj
+    # Fall back to first 5 primitive fields so tabular output stays compact.
+    prims = [k for k, v in item.items() if is_primitive(v)][:5]
+    return {k: item[k] for k in prims} if prims else item
+
+
+# --- Subcommand Handlers ---
+
+def cmd_home(tokens: list[str]) -> int:
+    as_json_hint = "--json" in tokens
+    flags, pos, err = parse_flags(tokens, bool_flags={"--full", "--json"}, value_flags=set(), cmd_name="delightchat")
+    if err:
+        return emit_error("usage_error", err, None, 2, as_json_hint)
+    if flags.get("--help"):
+        print(COMMAND_HELP["home"])
+        return 0
+    if pos:
+        return emit_error(
+            "usage_error",
+            f"unknown command {pos[0]!r}\nhelp: valid commands: whoami, counts, tickets, ticket, messages, search, note, tools, schema, call, sync-mcp",
+            None,
+            2,
+            bool(flags.get("--json")),
+        )
+    as_json = bool(flags.get("--json"))
+    full = bool(flags.get("--full"))
+    raw = call_tool("get_counts", {})
+    payload: dict[str, Any] = {
+        "bin": cli_bin_display(),
+        "description": "DelightChat support & marketing CLI fallback (all 44 operations via Cloud Secret Manager)",
+    }
+    payload.update(shape_counts(raw, full=full))
+    hints = [
+        "Run `delightchat tickets --needs-reply` to inspect unread customer messages",
+        "Run `delightchat search \"<query>\"` to find conversations by keyword",
+        "Run `delightchat tools` to list all 44 DelightChat operations",
+    ]
+    return emit_data(payload, as_json=as_json, full=full, help_hints=hints)
+
+
+def cmd_whoami(tokens: list[str]) -> int:
+    as_json_hint = "--json" in tokens
+    flags, pos, err = parse_flags(tokens, bool_flags={"--json"}, value_flags=set(), cmd_name="whoami")
+    if err:
+        return emit_error("usage_error", err, None, 2, as_json_hint)
+    if flags.get("--help"):
+        print(COMMAND_HELP["whoami"])
+        return 0
+    if pos:
+        return emit_error("usage_error", f"unexpected argument(s): {' '.join(pos)}\nhelp: {COMMAND_HELP['whoami'].splitlines()[0]}", None, 2, bool(flags.get("--json")))
+    raw = call_tool("whoami", {})
+    return emit_data(raw if isinstance(raw, dict) else {"result": raw}, as_json=bool(flags.get("--json")), full=True)
+
+
+def cmd_counts(tokens: list[str]) -> int:
+    as_json_hint = "--json" in tokens
+    flags, pos, err = parse_flags(tokens, bool_flags={"--full", "--json"}, value_flags=set(), cmd_name="counts")
+    if err:
+        return emit_error("usage_error", err, None, 2, as_json_hint)
+    if flags.get("--help"):
+        print(COMMAND_HELP["counts"])
+        return 0
+    if pos:
+        return emit_error("usage_error", f"unexpected argument(s): {' '.join(pos)}", COMMAND_HELP["counts"], 2, bool(flags.get("--json")))
+    full = bool(flags.get("--full"))
+    raw = call_tool("get_counts", {})
+    payload = raw if (full and flags.get("--json")) else shape_counts(raw, full=full)
+    hints = [] if full else ["Run `delightchat counts --full` to include zero-count channels, agents, and tags"]
+    return emit_data(payload, as_json=bool(flags.get("--json")), full=full, help_hints=hints)
+
+
+def cmd_tickets(tokens: list[str]) -> int:
+    as_json_hint = "--json" in tokens
+    flags, pos, err = parse_flags(
+        tokens,
+        bool_flags={"--needs-reply", "--full", "--json"},
+        value_flags={"--status", "--days", "--start", "--end", "--channel-ids", "--assignee-id", "--tag-id", "--timezone", "--cursor", "--fields"},
+        cmd_name="tickets",
+    )
+    if err:
+        return emit_error("usage_error", err, None, 2, as_json_hint)
+    if flags.get("--help"):
+        print(COMMAND_HELP["tickets"])
+        return 0
+    as_json = bool(flags.get("--json"))
+    if pos:
+        return emit_error("usage_error", f"unexpected argument(s): {' '.join(pos)}", COMMAND_HELP["tickets"], 2, as_json)
+
+    args: dict[str, Any] = {}
+    if "--status" in flags:
+        statuses = [s.strip() for s in str(flags["--status"]).split(",") if s.strip()]
+        valid_s = {"open", "assigned", "closed"}
+        if not statuses or any(s not in valid_s for s in statuses):
+            return emit_error("usage_error", f"--status must be comma-separated values from open,assigned,closed (got {flags['--status']!r})", None, 2, as_json)
+        args["status"] = statuses
+    if flags.get("--needs-reply"):
+        args["needs_reply"] = True
+    if "--days" in flags and ("--start" in flags or "--end" in flags):
+        return emit_error("usage_error", "do not combine --days with --start/--end", None, 2, as_json)
+    if ("--start" in flags) != ("--end" in flags):
+        return emit_error("usage_error", "--start and --end must be passed together", None, 2, as_json)
+    if "--days" in flags:
+        days, e = parse_int_flag(str(flags["--days"]), "--days", 1, 30)
+        if e:
+            return emit_error("usage_error", e, None, 2, as_json)
+        args["active_within_days"] = days
+    if "--start" in flags and "--end" in flags:
+        if not DATE_RE.match(str(flags["--start"])) or not DATE_RE.match(str(flags["--end"])):
+            return emit_error("usage_error", "--start and --end must be YYYY-MM-DD", None, 2, as_json)
+        args["start"] = str(flags["--start"])
+        args["end"] = str(flags["--end"])
+    if "--channel-ids" in flags:
+        cids, e = parse_int_list(str(flags["--channel-ids"]), "--channel-ids")
+        if e:
+            return emit_error("usage_error", e, None, 2, as_json)
+        args["channel_ids"] = cids
+    if "--assignee-id" in flags:
+        aid, e = parse_int_flag(str(flags["--assignee-id"]), "--assignee-id", 1)
+        if e:
+            return emit_error("usage_error", e, None, 2, as_json)
+        args["assignee_id"] = aid
+    if "--tag-id" in flags:
+        tid, e = parse_int_flag(str(flags["--tag-id"]), "--tag-id", 1)
+        if e:
+            return emit_error("usage_error", e, None, 2, as_json)
+        args["tag_id"] = tid
+    if "--timezone" in flags:
+        args["timezone"] = str(flags["--timezone"])
+    if "--cursor" in flags:
+        args["cursor"] = str(flags["--cursor"])
+
+    fields: list[str] | None = None
+    if "--fields" in flags:
+        fields = [f.strip() for f in str(flags["--fields"]).split(",") if f.strip()]
+        if not fields:
+            return emit_error("usage_error", "--fields requires at least one field name", None, 2, as_json)
+
+    raw = call_tool("list_tickets", args)
+    full = bool(flags.get("--full"))
+    if as_json and full and not fields:
+        return emit_data(raw if isinstance(raw, dict) else {"result": raw}, as_json=True, full=True)
+
+    items = (raw.get("items") or []) if isinstance(raw, dict) else []
+    next_cursor = raw.get("next_cursor") if isinstance(raw, dict) else None
+    if not items:
+        return emit_data(
+            {"count": 0, "items": "0 matching tickets found", "next_cursor": None},
+            as_json=as_json,
+            full=full,
+        )
+
+    projected = [project_ticket_item(it, fields, full) for it in items]
+    payload: dict[str, Any] = {
+        "count": len(items),
+        "items": projected,
+        "next_cursor": next_cursor,
+    }
+    hints = ["Run `delightchat messages <ticket_id> --limit 10` to read messages"]
+    if next_cursor:
+        hints.append(f"Run `delightchat tickets --cursor \"{next_cursor}\"` for the next page")
+    if not full and not fields:
+        hints.append("Run `delightchat tickets --full` or `--fields a,b` for more fields")
+    return emit_data(payload, as_json=as_json, full=full, help_hints=hints)
+
+
+def cmd_ticket(tokens: list[str]) -> int:
+    as_json_hint = "--json" in tokens
+    flags, pos, err = parse_flags(tokens, bool_flags={"--full", "--json"}, value_flags=set(), cmd_name="ticket")
+    if err:
+        return emit_error("usage_error", err, None, 2, as_json_hint)
+    if flags.get("--help"):
+        print(COMMAND_HELP["ticket"])
+        return 0
+    as_json = bool(flags.get("--json"))
+    if len(pos) != 1:
+        return emit_error("usage_error", "ticket requires exactly one <ticket_or_ref>", COMMAND_HELP["ticket"], 2, as_json)
+    raw = call_tool("get_ticket", {"ticket": pos[0]})
+    return emit_data(
+        raw if isinstance(raw, dict) else {"result": raw},
+        as_json=as_json,
+        full=bool(flags.get("--full")),
+        full_hint=f"Run `delightchat ticket {pos[0]} --full` for complete fields",
+    )
+
+
+def cmd_messages(tokens: list[str]) -> int:
+    as_json_hint = "--json" in tokens
+    flags, pos, err = parse_flags(tokens, bool_flags={"--full", "--json"}, value_flags={"--limit"}, cmd_name="messages")
+    if err:
+        return emit_error("usage_error", err, None, 2, as_json_hint)
+    if flags.get("--help"):
+        print(COMMAND_HELP["messages"])
+        return 0
+    as_json = bool(flags.get("--json"))
+    if not pos:
+        return emit_error("usage_error", "messages requires at least one <ticket_or_ref>", COMMAND_HELP["messages"], 2, as_json)
+    if len(pos) > 20:
+        return emit_error("usage_error", f"messages accepts at most 20 ticket IDs (got {len(pos)})", None, 2, as_json)
+    args: dict[str, Any] = {"ticket_ids": pos}
+    if "--limit" in flags:
+        lim, e = parse_int_flag(str(flags["--limit"]), "--limit", 1, 20)
+        if e:
+            return emit_error("usage_error", e, None, 2, as_json)
+        args["limit"] = lim
+    raw = call_tool("get_messages", args)
+    return emit_data(
+        raw if isinstance(raw, dict) else {"result": raw},
+        as_json=as_json,
+        full=bool(flags.get("--full")),
+        full_hint=f"Run `delightchat messages {' '.join(pos)} --full` to see complete message bodies",
+    )
+
+
+def cmd_search(tokens: list[str]) -> int:
+    as_json_hint = "--json" in tokens
+    flags, pos, err = parse_flags(tokens, bool_flags={"--full", "--json"}, value_flags={"--limit"}, cmd_name="search")
+    if err:
+        return emit_error("usage_error", err, None, 2, as_json_hint)
+    if flags.get("--help"):
+        print(COMMAND_HELP["search"])
+        return 0
+    as_json = bool(flags.get("--json"))
+    if not pos:
+        return emit_error("usage_error", "search requires a <query>", COMMAND_HELP["search"], 2, as_json)
+    query = " ".join(pos).strip()
+    if not query or len(query) > 500:
+        return emit_error("usage_error", "search query must be 1 to 500 characters", None, 2, as_json)
+    args: dict[str, Any] = {"query": query}
+    if "--limit" in flags:
+        lim, e = parse_int_flag(str(flags["--limit"]), "--limit", 1, 200)
+        if e:
+            return emit_error("usage_error", e, None, 2, as_json)
+        args["limit"] = lim
+    raw = call_tool("search_conversations", args)
+    if isinstance(raw, dict) and not (raw.get("items") or raw.get("results") or raw.get("matches")):
+        # Preserve exact server fields when non-empty keys exist, else definitive empty state.
+        if any(isinstance(v, list) and not v for v in raw.values()):
+            raw = dict(raw)
+            raw["note"] = f"0 matching conversations found for {query!r}"
+    return emit_data(
+        raw if isinstance(raw, dict) else {"result": raw},
+        as_json=as_json,
+        full=bool(flags.get("--full")),
+        full_hint=f"Run `delightchat search \"{query}\" --full` to see complete snippets",
+    )
+
+
+def cmd_note(tokens: list[str]) -> int:
+    as_json_hint = "--json" in tokens
+    flags, pos, err = parse_flags(
+        tokens,
+        bool_flags={"--json"},
+        value_flags={"--text", "--idempotency-key"},
+        cmd_name="note",
+    )
+    if err:
+        return emit_error("usage_error", err, None, 2, as_json_hint)
+    if flags.get("--help"):
+        print(COMMAND_HELP["note"])
+        return 0
+    as_json = bool(flags.get("--json"))
+    if len(pos) != 1:
+        return emit_error("usage_error", "note requires exactly one <ticket_or_ref>", COMMAND_HELP["note"], 2, as_json)
+    text = str(flags.get("--text") or "")
+    if not text or len(text) > 10000:
+        return emit_error("usage_error", "--text is required (1 to 10000 chars)", COMMAND_HELP["note"], 2, as_json)
+    idem = str(flags.get("--idempotency-key") or str(uuid.uuid4()))
+    if len(idem) > 200:
+        return emit_error("usage_error", "--idempotency-key must be <= 200 characters", None, 2, as_json)
+    try:
+        raw = call_tool("add_internal_note", {"ticket": pos[0], "text": text, "idempotency_key": idem})
+    except McpClientError as exc:
+        retry_hint = f"help: retry safely with --idempotency-key {idem}" if exc.code in ("timeout", "network_error", "invalid_response") else None
+        return emit_error(exc.code, exc.message, retry_hint, 1, as_json)
+    out = dict(raw) if isinstance(raw, dict) else {"result": raw}
+    out["idempotency_key"] = idem
+    return emit_data(out, as_json=as_json, full=True)
+
+
+def cmd_tools(tokens: list[str]) -> int:
+    as_json_hint = "--json" in tokens
+    flags, pos, err = parse_flags(tokens, bool_flags={"--json"}, value_flags=set(), cmd_name="tools")
+    if err:
+        return emit_error("usage_error", err, None, 2, as_json_hint)
+    if flags.get("--help"):
+        print(COMMAND_HELP["tools"])
+        return 0
+    as_json = bool(flags.get("--json"))
+    if pos:
+        return emit_error("usage_error", f"unexpected argument(s): {' '.join(pos)}", COMMAND_HELP["tools"], 2, as_json)
+    res = mcp_request("tools/list", {})
+    tools = res.get("tools") or []
+    rows = []
+    for t in tools:
+        desc = " ".join(str(t.get("description") or "").split())
+        first_sentence = desc.split(". ", 1)[0].rstrip(".")
+        if len(first_sentence) > 96:
+            first_sentence = first_sentence[:93] + "..."
+        rows.append({"name": str(t.get("name") or ""), "summary": first_sentence})
+    if as_json:
+        return emit_data({"count": len(rows), "tools": tools}, as_json=True, full=True)
+    return emit_data(
+        {"count": len(rows), "tools": rows},
+        as_json=False,
+        full=True,
+        help_hints=[
+            "Run `delightchat schema <tool_name>` to inspect parameters",
+            "Run `delightchat call <tool_name> --arg key=value` to run any tool",
+        ],
+    )
+
+
+def cmd_schema(tokens: list[str]) -> int:
+    as_json_hint = "--json" in tokens
+    flags, pos, err = parse_flags(tokens, bool_flags={"--json"}, value_flags=set(), cmd_name="schema")
+    if err:
+        return emit_error("usage_error", err, None, 2, as_json_hint)
+    if flags.get("--help"):
+        print(COMMAND_HELP["schema"])
+        return 0
+    as_json = bool(flags.get("--json"))
+    if len(pos) != 1:
+        return emit_error("usage_error", "schema requires exactly one <tool_name>", COMMAND_HELP["schema"], 2, as_json)
+    target = pos[0]
+    res = mcp_request("tools/list", {})
+    for t in res.get("tools") or []:
+        if t.get("name") == target:
+            schema = t.get("inputSchema") or {}
+            payload = {
+                "name": target,
+                "description": t.get("description") or "",
+                "required": schema.get("required") or [],
+                "inputSchema": schema,
+            }
+            return emit_data(payload, as_json=as_json, full=True)
+    return emit_error("not_found", f"unknown tool {target!r}", "Run `delightchat tools` to list valid tool names", 1, as_json)
+
+
+def cmd_call(tokens: list[str]) -> int:
+    as_json_hint = "--json" in tokens
+    flags, pos, err = parse_flags(
+        tokens,
+        bool_flags={"--full", "--json"},
+        value_flags=set(),
+        multi_flags={"--arg"},
+        cmd_name="call",
+    )
+    if err:
+        return emit_error("usage_error", err, None, 2, as_json_hint)
+    if flags.get("--help"):
+        print(COMMAND_HELP["call"])
+        return 0
+    as_json = bool(flags.get("--json"))
+    if not pos or len(pos) > 2:
+        return emit_error("usage_error", "call requires <tool_name> and optional '<json_object>'", COMMAND_HELP["call"], 2, as_json)
+    tool_name = pos[0]
+    args: dict[str, Any] = {}
+    if len(pos) == 2:
+        try:
+            loaded = json.loads(pos[1])
+        except json.JSONDecodeError as exc:
+            return emit_error("usage_error", f"invalid JSON argument: {exc.msg}", COMMAND_HELP["call"], 2, as_json)
+        if not isinstance(loaded, dict):
+            return emit_error("usage_error", "JSON argument must be an object", COMMAND_HELP["call"], 2, as_json)
+        args.update(loaded)
+    for kv in flags.get("--arg") or []:
+        k, v, e = parse_arg_kv(kv)
+        if e:
+            return emit_error("usage_error", e, None, 2, as_json)
+        args[k] = v
+    raw = call_tool(tool_name, args)
+    payload = raw if isinstance(raw, dict) else {"result": raw}
+    return emit_data(
+        payload,
+        as_json=as_json,
+        full=bool(flags.get("--full")),
+        full_hint=f"Run `delightchat call {tool_name} --full` for complete output",
+    )
+
+
+def cmd_sync_mcp(tokens: list[str]) -> int:
+    as_json_hint = "--json" in tokens
+    flags, pos, err = parse_flags(tokens, bool_flags={"--antigravity", "--json"}, value_flags=set(), cmd_name="sync-mcp")
+    if err:
+        return emit_error("usage_error", err, None, 2, as_json_hint)
+    if flags.get("--help"):
+        print(COMMAND_HELP["sync-mcp"])
+        return 0
+    as_json = bool(flags.get("--json"))
+    if pos:
+        return emit_error("usage_error", f"unexpected argument(s): {' '.join(pos)}", COMMAND_HELP["sync-mcp"], 2, as_json)
+    if flags.get("--antigravity") is False:
+        return emit_data(
+            {"status": "skipped", "target": "antigravity", "note": "--antigravity=false requested; no files changed."},
+            as_json=as_json,
+            full=True,
+        )
+
+    token, source = resolve_token(force_refresh_gcp=False)
+    if not token:
+        return emit_error(
+            "missing_credentials",
+            f"no DelightChat API key found (set DELIGHTCHAT_API_KEY or sign in with gcloud for {gcp_project()}/{gcp_secret()})",
+            None,
+            1,
+            as_json,
+        )
+
+    url = mcp_url()
+    cfg_path = pathlib.Path.home() / ".gemini" / "config" / "mcp_config.json"
+    allowed_roots = (
+        (pathlib.Path.home() / ".gemini" / "config").resolve(),
+        (pathlib.Path.home() / ".gemini" / "antigravity").resolve(),
+    )
+    target_path = cfg_path.resolve() if cfg_path.exists() or cfg_path.is_symlink() else cfg_path
+    if cfg_path.is_symlink() and not any(target_path == r or r in target_path.parents for r in allowed_roots):
+        return emit_error(
+            "unsafe_target",
+            f"refusing to write bearer token through symlink pointing outside ~/.gemini/{{config,antigravity}}: {collapse_home(str(target_path))}",
+            "help: manage dotfiles-symlinked configs manually so credentials are not written into a tracked repo",
+            1,
+            as_json,
+        )
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    if target_path.is_file():
+        try:
+            data = json.loads(target_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            return emit_error("config_error", f"could not read existing {collapse_home(str(target_path))}: {type(exc).__name__}", None, 1, as_json)
+    else:
+        data = {}
+    if not isinstance(data, dict):
+        return emit_error("config_error", f"existing {collapse_home(str(target_path))} is not a JSON object", None, 1, as_json)
+    servers = data.setdefault("mcpServers", {})
+    if not isinstance(servers, dict):
+        return emit_error("config_error", "existing mcpServers field is not a JSON object", None, 1, as_json)
+
+    existing = servers.get("delightchat")
+    entry = dict(existing) if isinstance(existing, dict) else {"disabled": False}
+    entry["serverUrl"] = url
+    entry.pop("url", None)
+    raw_headers = entry.get("headers")
+    headers = dict(raw_headers) if isinstance(raw_headers, dict) else {}
+    # Remove any prior case-variant Authorization header before writing canonical key.
+    for hk in list(headers.keys()):
+        if hk.lower() == "authorization":
+            del headers[hk]
+    headers["Authorization"] = f"Bearer {token}"
+    entry["headers"] = headers
+    servers["delightchat"] = entry
+
+    fd, tmp_name = tempfile.mkstemp(prefix=".mcp-", dir=str(target_path.parent))
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2)
+            fh.write("\n")
+        os.replace(tmp_name, target_path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+    return emit_data(
+        {
+            "status": "synced",
+            "target": "antigravity",
+            "config": collapse_home(str(cfg_path)),
+            "server_url": url,
+            "source": source,
+            "method": "file",
+            "note": "Existing delightchat entry settings were preserved; Claude Code, Codex, and Cursor MCP configs were left untouched.",
+        },
+        as_json=as_json,
+        full=True,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    as_json_hint = "--json" in args
+    try:
+        if not args or args[0].startswith("-"):
+            return cmd_home(args)
+        sub = args[0]
+        rest = args[1:]
+        handlers = {
+            "whoami": cmd_whoami,
+            "counts": cmd_counts,
+            "tickets": cmd_tickets,
+            "ticket": cmd_ticket,
+            "messages": cmd_messages,
+            "search": cmd_search,
+            "note": cmd_note,
+            "tools": cmd_tools,
+            "schema": cmd_schema,
+            "call": cmd_call,
+            "sync-mcp": cmd_sync_mcp,
+        }
+        if sub in ("help",):
+            if rest and rest[0] in COMMAND_HELP:
+                print(COMMAND_HELP[rest[0]])
+                return 0
+            print(f"bin: {cli_bin_display()}")
+            print("description: DelightChat support & marketing CLI fallback (all 44 operations via Cloud Secret Manager)")
+            print("commands: whoami, counts, tickets, ticket, messages, search, note, tools, schema, call, sync-mcp")
+            print("help: Run `delightchat <command> --help` for flags and examples")
+            return 0
+        handler = handlers.get(sub)
+        if handler is None:
+            return emit_error(
+                "usage_error",
+                f"unknown command {sub!r}\nhelp: valid commands: whoami, counts, tickets, ticket, messages, search, note, tools, schema, call, sync-mcp",
+                None,
+                2,
+                as_json_hint,
+            )
+        return handler(rest)
+    except McpClientError as exc:
+        help_hint = None
+        if exc.code == "missing_credentials":
+            help_hint = f"help: set DELIGHTCHAT_API_KEY or sign in with gcloud to access {gcp_project()}/{gcp_secret()}"
+        elif exc.status == 401:
+            help_hint = f"help: rotate or verify secret {gcp_project()}/{gcp_secret()} (or DELIGHTCHAT_API_KEY)"
+        elif exc.code == "missing_scope":
+            help_hint = "help: grant the required scope on the DelightChat key in Settings > Integrations & Channels > API Keys & MCP"
+        return emit_error(exc.code, exc.message, help_hint, 1, as_json_hint)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
